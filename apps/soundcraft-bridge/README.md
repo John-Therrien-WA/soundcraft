@@ -69,7 +69,7 @@ const bridge = spawn(binPath, ["--device", "MacBook Pro Speakers", "--buffer", "
 | `bridge.quit` (alias `app.quit`) | `{}` | `{}`, then the bridge exits 0. |
 | `ui.*` | | Refused: the bridge has no window. |
 
-While the output is in trouble (see `trouble` below), `transport.play`, `transport.toggle`, `transport.play_selection` and `transport.half_speed` return an error naming it; `transport.stop` and `transport.locate` still work. `transport.play {from}` starts at `from`, also when the edit selection is elsewhere or holds `from` (a selection holding `from` then plays from `from` to its end, or loops).
+While the output is in trouble (see `trouble` below), `transport.play`, `transport.toggle`, `transport.play_selection` and `transport.half_speed` return an error naming it; `transport.stop` and `transport.locate` still work. `transport.play {from}` starts at `from` and plays on, ignoring the edit selection (its end and its loop), as upstream's app does; while playing it moves the playback to `from`.
 
 Any `transport.*` method other than `transport.status` is the engine command of that id with the request's params, so `{"method": "transport.play", "params": {"from": 0}}` and `{"method": "engine.execute", "params": {"command": "transport.play", "params": {"from": 0}}}` are the same request.
 

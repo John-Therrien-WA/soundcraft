@@ -62,13 +62,13 @@ pub fn choose(device: Option<&str>, buffer: Option<u32>, outs: &[DeviceInfo]) ->
     Ok(AudioConfig { output: device.map(str::to_string), buffer_size: buffer, ..AudioConfig::default() })
 }
 
-/// Check what the player opened against what was asked: no silent fallback.
+/// Check what the player opened against what was asked: no silent fallback. Upstream's player
+/// keeps only a stream that started (a built stream that will not start falls through to the
+/// silent clock, the reason in its log), so `silent` covers both a missing device and one that
+/// would not start.
 pub fn check_opened(player: &Player, cfg: &AudioConfig) -> Result<(), String> {
     if player.silent {
-        return Err("no audio output could be opened (pass --no-audio for the silent clock)".into());
-    }
-    if let Some(e) = &player.start_error {
-        return Err(format!("`{}` was opened but would not start: {e}", player.device_name));
+        return Err("no audio output could be opened or started (pass --no-audio for the silent clock; the log says why)".into());
     }
     if let Some(want) = &cfg.output
         && &player.device_name != want

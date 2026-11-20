@@ -22,4 +22,4 @@ serde_json.workspace = true
 log.workspace = true
 
 [dev-dependencies]
-soundcraft-audio-io.workspace = true
+craft-audio.workspace = true

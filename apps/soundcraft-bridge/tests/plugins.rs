@@ -8,7 +8,7 @@ use common::{Proc, sine_wav, tmpdir};
 
 /// Peak of a bounce in `[from, to)` seconds, channel 0.
 fn peak_in(path: &std::path::Path, from: f64, to: f64) -> f32 {
-    let (_, buf) = soundcraft_audio_io::decode(&std::fs::read(path).unwrap(), Some("wav")).unwrap();
+    let (_, buf) = craft_audio::decode(&std::fs::read(path).unwrap(), Some("wav")).unwrap();
     let ch = &buf.channels[0];
     let (a, b) = ((from * 48_000.0) as usize, ((to * 48_000.0) as usize).min(ch.len()));
     ch[a..b].iter().fold(0.0f32, |m, s| m.max(s.abs()))

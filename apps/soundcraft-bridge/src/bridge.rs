@@ -207,8 +207,6 @@ impl Bridge {
     /// request the bridge cannot serve.
     fn handle_transport(&mut self) -> Option<String> {
         let mut refused = None;
-        // `transport.play {from}` queues Locate(from) then Play: the Play starts at `from`.
-        let mut located = None;
         for r in std::mem::take(&mut self.engine.transport_requests) {
             match r {
                 TransportRequest::ResetSession => {
@@ -220,7 +218,16 @@ impl Bridge {
                 }
                 TransportRequest::Play => {
                     if !self.engine.transport.playing {
-                        self.play_from_selection(located);
+                        self.play_from_selection();
+                    }
+                }
+                // As the app has it: play on from `at`, ignoring the selection (its end and loop).
+                TransportRequest::PlayFrom(at) => {
+                    if self.engine.transport.playing {
+                        self.player.play(at, None, None);
+                        self.engine.transport.position = at;
+                    } else {
+                        self.start_play(at, None, None);
                     }
                 }
                 TransportRequest::Stop | TransportRequest::Pause => self.stop_play(),
@@ -228,7 +235,7 @@ impl Bridge {
                     if self.engine.transport.playing {
                         self.stop_play();
                     } else {
-                        self.play_from_selection(None);
+                        self.play_from_selection();
                     }
                 }
                 TransportRequest::Record => refused = Some("transport.record: the bridge does not record yet".to_string()),
@@ -236,8 +243,8 @@ impl Bridge {
                     if self.engine.transport.playing {
                         self.player.locate(at);
                     } else {
-                        // As the engine's `locate` does, so that `transport.play {from}` plays from
-                        // `from`: a selection that does not hold `at` becomes the point `at`.
+                        // As the engine's `locate` does: a selection that does not hold `at`
+                        // becomes the point `at`.
                         let s = self.engine.session_mut();
                         s.edit.playhead = at;
                         if s.edit.selection.is_empty() || !s.edit.selection.contains(at) {
@@ -252,29 +259,27 @@ impl Bridge {
                 }
                 TransportRequest::HalfSpeed => {
                     self.player.set_speed(0.5);
-                    self.play_from_selection(None);
+                    self.play_from_selection();
                 }
                 TransportRequest::Scrub(at) => self.engine.transport.position = at,
                 TransportRequest::AllNotesOff => {}
             }
-            located = if let TransportRequest::Locate(at) = r { Some(at) } else { None };
         }
         refused
     }
 
     /// Play from the selection, honouring loop playback, pre and post roll, and the selection end.
-    /// `from` (an explicit start) replaces the selection start and the pre-roll.
-    fn play_from_selection(&mut self, from: Option<Samples>) {
+    fn play_from_selection(&mut self) {
         let s = self.engine.session();
         let sel = s.edit.selection;
         let preroll = if s.edit.pre_post_roll { s.edit.pre_roll } else { 0 };
         let postroll = if s.edit.pre_post_roll { s.edit.post_roll } else { 0 };
         if s.edit.loop_playback && !sel.is_empty() {
-            self.start_play(from.unwrap_or(sel.start), None, Some(sel));
+            self.start_play(sel.start, None, Some(sel));
         } else if !sel.is_empty() {
-            self.start_play(from.unwrap_or((sel.start - preroll).max(0)), Some(sel.end + postroll), None);
+            self.start_play((sel.start - preroll).max(0), Some(sel.end + postroll), None);
         } else {
-            self.start_play(from.unwrap_or((sel.start - preroll).max(0)), None, None);
+            self.start_play((sel.start - preroll).max(0), None, None);
         }
     }
 

@@ -111,15 +111,15 @@ pub fn sine_wav(path: &Path, amp: f32, secs: f32) {
     let rate = 48_000u32;
     let n = (secs * rate as f32) as usize;
     let samples = (0..n).map(|i| amp * (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / rate as f32).sin()).collect();
-    let buf = soundcraft_audio_io::AudioBuffer { sample_rate: rate, channels: vec![samples] };
-    let opts = soundcraft_audio_io::EncodeOptions { bit_depth: soundcraft_audio_io::BitDepth::Float32, ..Default::default() };
-    std::fs::write(path, soundcraft_audio_io::encode(&buf, &opts).unwrap()).unwrap();
+    let buf = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![samples] };
+    let opts = craft_audio::EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Float32);
+    std::fs::write(path, craft_audio::encode(&buf, &opts).unwrap()).unwrap();
 }
 
 /// Peak of every channel of a decoded file.
 pub fn peak(path: &Path) -> f32 {
     let bytes = std::fs::read(path).unwrap();
-    let (_, buf) = soundcraft_audio_io::decode(&bytes, Some("wav")).unwrap();
+    let (_, buf) = craft_audio::decode(&bytes, Some("wav")).unwrap();
     buf.channels.iter().flatten().fold(0.0f32, |m, s| m.max(s.abs()))
 }
 

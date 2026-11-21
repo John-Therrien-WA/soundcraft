@@ -1,10 +1,11 @@
 //! No tracked text file names the private working setup of the machine this fork is worked on.
 //!
 //! The repository is public. Its text carries the DAW, never the names of the hooks, mods and
-//! tools of the private setup it is developed in. Every file git tracks is read; a file with a
-//! NUL byte is binary and is not read (as `git grep -I` has it), a tracked path absent from the
-//! working tree has no text to read, and this file, which holds the word list, is exempt by path.
-//! Every hit is reported as `path:line`. It lives in our crate, so `cargo test -p
+//! tools of the private setup it is developed in. Every file git tracks, and every untracked file
+//! it does not ignore (so a new file is read before it is added), is read; a file with a NUL byte
+//! is binary and is not read (as `git grep -I` has it), a tracked path absent from the working
+//! tree has no text to read, and this file, which holds the word list, is exempt by path. The
+//! match ignores case. Every hit is reported as `path:line`. It lives in our crate, so `cargo test -p
 //! wild-animal-plugins` runs it.
 
 use std::path::{Path, PathBuf};
@@ -33,7 +34,7 @@ fn tracked_files(root: &Path) -> Vec<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["ls-files", "-z", "--cached"])
+        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
         .output()
         .unwrap_or_else(|e| panic!("git ls-files could not start in {}: {e}", root.display()));
     assert!(out.status.success(), "git ls-files failed in {}: {}", root.display(), String::from_utf8_lossy(&out.stderr));
@@ -65,7 +66,8 @@ fn no_tracked_text_names_the_private_setup() {
             continue;
         };
         for (number, line) in text.lines().enumerate() {
-            let named: Vec<String> = PRIVATE_MACHINERY.iter().filter(|w| line.contains(**w)).map(|w| format!("{w:?}")).collect();
+            let lowered = line.to_lowercase();
+            let named: Vec<String> = PRIVATE_MACHINERY.iter().filter(|w| lowered.contains(&w.to_lowercase())).map(|w| format!("{w:?}")).collect();
             if !named.is_empty() {
                 hits.push(format!("{rel}:{}: names {}", number + 1, named.join(", ")));
             }

@@ -38,8 +38,7 @@ fn wa_plugins_are_listed_inserted_and_rendered() {
     let (_, dry) = bounce(&mut b, "dry.wav");
     b.ok("mix.insert", json!({"track": track, "slot": 0, "plugin": "wa_eq7", "params": {"output_gain": -6.0}}));
     b.ok("mix.insert", json!({"track": track, "slot": 1, "plugin": "wa_compressor", "params": {"ratio": 1.0}}));
-    // The host pushes the insert's parameters on the first block and the plugin glides to them
-    // from its defaults (a 20 ms time constant), so the level is read after 300 ms.
+    // The level is read after 300 ms, past the tone's onset; the first 2 ms are printed.
     let (head, wet) = bounce(&mut b, "wet.wav");
     println!("first 2 ms {:.3} dB, after 300 ms {:.3} dB", 20.0 * (head / dry).log10(), 20.0 * (wet / dry).log10());
     let db = 20.0 * (wet / dry).log10();

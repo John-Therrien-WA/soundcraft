@@ -6,9 +6,11 @@
 //! read before it is added), is read; a file with a NUL byte is binary and is not read (as `git
 //! grep -I` has it), and a tracked path absent from the working tree has no text to read. A line
 //! is lowercased (ASCII) and cut into tokens, the runs of `a-z`, `0-9`, `_` and `-`; a token whose
-//! digest is on the list is a hit, reported as `path:line` with the token. A word is added to the
-//! list as the FNV-1a 64-bit digest of its lowercase bytes ([`fnv1a64`]); a word must itself be one
-//! token. It lives in our crate, so `cargo test -p wild-animal-plugins` runs it.
+//! digest is on the list, or one of whose pieces between `-` and `_` has its digest there, is a
+//! hit, reported as `path:line` with the token. A word is added to the list as the FNV-1a 64-bit
+//! digest of its lowercase bytes ([`fnv1a64`]); a word must itself be one token. A digest rather
+//! than a cryptographic hash: the list only has to name nothing, and the test needs no dependency.
+//! It lives in our crate, so `cargo test -p wild-animal-plugins` runs it.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,6 +28,7 @@ const PRIVATE_DIGESTS: &[u64] = &[
     0xc86c64dc1da52413,
     0xd5389f7593698e89,
     0x3713fb2e5ff56c52,
+    0x33d67d4ff1b4521a,
 ];
 
 /// The FNV-1a 64-bit hash of `bytes`.
@@ -37,13 +40,18 @@ fn is_token_byte(b: u8) -> bool {
     b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'
 }
 
-/// The tokens of `line` (lowercased) whose digest is on the list.
+fn is_private(bytes: &[u8]) -> bool {
+    PRIVATE_DIGESTS.contains(&fnv1a64(bytes))
+}
+
+/// The tokens of `line` (lowercased) that are, or hold as a piece between `-` and `_`, a word
+/// whose digest is on the list.
 fn private_tokens(line: &str) -> Vec<String> {
     let lowered = line.to_ascii_lowercase();
     lowered
         .as_bytes()
         .split(|b| !is_token_byte(*b))
-        .filter(|t| !t.is_empty() && PRIVATE_DIGESTS.contains(&fnv1a64(t)))
+        .filter(|t| !t.is_empty() && (is_private(t) || t.split(|b| *b == b'-' || *b == b'_').any(is_private)))
         .map(|t| String::from_utf8_lossy(t).into_owned())
         .collect()
 }

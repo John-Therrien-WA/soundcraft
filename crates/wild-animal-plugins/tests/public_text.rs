@@ -1,29 +1,52 @@
-//! No tracked text file names the private working setup of the machine this fork is worked on.
+//! No tracked text file carries a word from a private list: names that must not appear in this
+//! public repository.
 //!
-//! The repository is public. Its text carries the DAW, never the names of the hooks, mods and
-//! tools of the private setup it is developed in. Every file git tracks, and every untracked file
-//! it does not ignore (so a new file is read before it is added), is read; a file with a NUL byte
-//! is binary and is not read (as `git grep -I` has it), a tracked path absent from the working
-//! tree has no text to read, and this file, which holds the word list, is exempt by path. The
-//! match ignores case. Every hit is reported as `path:line`. It lives in our crate, so `cargo test -p
-//! wild-animal-plugins` runs it.
+//! The list is held as digests, so this file names none of its words and is read like every
+//! other. Every file git tracks, and every untracked file it does not ignore (so a new file is
+//! read before it is added), is read; a file with a NUL byte is binary and is not read (as `git
+//! grep -I` has it), and a tracked path absent from the working tree has no text to read. A line
+//! is lowercased (ASCII) and cut into tokens, the runs of `a-z`, `0-9`, `_` and `-`; a token whose
+//! digest is on the list is a hit, reported as `path:line` with the token. A word is added to the
+//! list as the FNV-1a 64-bit digest of its lowercase bytes ([`fnv1a64`]); a word must itself be one
+//! token. It lives in our crate, so `cargo test -p wild-animal-plugins` runs it.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const PRIVATE_MACHINERY: &[&str] = &[
-    ".fluxtech-outside",
-    "dangerouslyDisableSandbox",
-    "sandbox-hatch-gate",
-    "bash-shape-guard",
-    "fluxtech-meta",
-    "mirror install-guards",
-    "install-checkout",
-    "permission-triage",
-    "guardrail/inbox",
-    "cache-keeper",
+/// FNV-1a 64-bit digests of the private words, lowercase, one token each.
+const PRIVATE_DIGESTS: &[u64] = &[
+    0x22ff85b713a19f4e,
+    0xe55c98f6b7b351e8,
+    0x5b4d97c0b03951d4,
+    0x6e4e406fc173f561,
+    0x88a70720f07cc637,
+    0xb434904b8b0ada11,
+    0x4bd30f4457415d33,
+    0x6c66bd38836bfea5,
+    0xc86c64dc1da52413,
+    0xd5389f7593698e89,
+    0x3713fb2e5ff56c52,
 ];
-const EXEMPT: &[&str] = &["crates/wild-animal-plugins/tests/public_text.rs"];
+
+/// The FNV-1a 64-bit hash of `bytes`.
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+fn is_token_byte(b: u8) -> bool {
+    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'
+}
+
+/// The tokens of `line` (lowercased) whose digest is on the list.
+fn private_tokens(line: &str) -> Vec<String> {
+    let lowered = line.to_ascii_lowercase();
+    lowered
+        .as_bytes()
+        .split(|b| !is_token_byte(*b))
+        .filter(|t| !t.is_empty() && PRIVATE_DIGESTS.contains(&fnv1a64(t)))
+        .map(|t| String::from_utf8_lossy(t).into_owned())
+        .collect()
+}
 
 fn repo_root() -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -49,12 +72,12 @@ fn tracked_files(root: &Path) -> Vec<String> {
 }
 
 #[test]
-fn no_tracked_text_names_the_private_setup() {
+fn no_tracked_text_carries_a_private_word() {
     let root = repo_root();
     let mut hits = Vec::new();
     for rel in tracked_files(&root) {
         let path = root.join(&rel);
-        if EXEMPT.contains(&rel.as_str()) || path.is_symlink() || !path.is_file() {
+        if path.is_symlink() || !path.is_file() {
             continue;
         }
         let data = std::fs::read(&path).unwrap_or_else(|e| panic!("{rel}: {e}"));
@@ -66,12 +89,11 @@ fn no_tracked_text_names_the_private_setup() {
             continue;
         };
         for (number, line) in text.lines().enumerate() {
-            let lowered = line.to_lowercase();
-            let named: Vec<String> = PRIVATE_MACHINERY.iter().filter(|w| lowered.contains(&w.to_lowercase())).map(|w| format!("{w:?}")).collect();
+            let named = private_tokens(line);
             if !named.is_empty() {
-                hits.push(format!("{rel}:{}: names {}", number + 1, named.join(", ")));
+                hits.push(format!("{rel}:{}: {}", number + 1, named.join(", ")));
             }
         }
     }
-    assert!(hits.is_empty(), "public text names the private working setup:\n{}", hits.join("\n"));
+    assert!(hits.is_empty(), "public text carries a private word:\n{}", hits.join("\n"));
 }

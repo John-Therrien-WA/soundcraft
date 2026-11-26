@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! soundcraft-bridge [--device NAME] [--buffer FRAMES] [--no-audio] [--control PORT]
-//!   --device NAME    the output device, by its exact name (the `devices` method lists them);
+//!   --device NAME    the output device, by its exact name (the `audio.devices` command lists them);
 //!                    default: the system's default output
 //!   --buffer FRAMES  the device buffer in frames (16 to 8192, inside the device's range);
 //!                    default: the device's own
@@ -10,7 +10,8 @@
 //!   --control PORT   also serve the protocol on 127.0.0.1:PORT (0 picks a free port,
 //!                    announced on stderr as SOUNDCRAFT_CONTROL_PORT=<port>)
 //!   --help, --version
-//! stdin: one JSON request per line; stdout: one JSON reply per line; stderr: the log
+//! stdin: one JSON call per line; stdout: the `ready` line, then one JSON reply per line (the app
+//! kit's wire, version 1); stderr: the log
 //! (level from SOUNDCRAFT_BRIDGE_LOG: error|warn|info|debug|trace|off).
 //! Exit: 0 stdin closed or bridge.quit; 1 stdin or stdout failed; 2 bad arguments;
 //! 3 the audio output was refused (unknown device, buffer out of range, nothing opened); 4 the control port could not be bound;

@@ -1,8 +1,8 @@
 //! The serving loop. The bridge (its engine and audio player) lives on the main thread; stdin and
 //! each TCP connection are read on their own threads and their lines handed over in arrival order.
+//! Every connection, stdio included, opens with the wire's `ready` line.
 
 use crate::{Bridge, wire};
-use serde_json::json;
 use std::io::{BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
@@ -40,12 +40,12 @@ pub enum End {
 
 /// Bind the control port (`0` picks a free one) and serve it in the background. The port is
 /// announced on stderr as `SOUNDCRAFT_CONTROL_PORT=<port>`, as the app does on stdout.
-fn listen(port: u16, tx: Sender<Msg>) -> Result<u16, String> {
+fn listen(port: u16, tx: Sender<Msg>, ready: String) -> Result<u16, String> {
     let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
     let actual = listener.local_addr().map_err(|e| e.to_string())?.port();
     let _ = writeln!(std::io::stderr(), "SOUNDCRAFT_CONTROL_PORT={actual}");
     log::info!("control channel on 127.0.0.1:{actual}");
-    std::thread::Builder::new().name("bridge-control".into()).spawn(move || accept_loop(listener, tx)).map_err(|e| e.to_string())?;
+    std::thread::Builder::new().name("bridge-control".into()).spawn(move || accept_loop(listener, tx, &ready)).map_err(|e| e.to_string())?;
     Ok(actual)
 }
 
@@ -57,26 +57,30 @@ impl Drop for Slot {
     }
 }
 
-fn accept_loop(listener: TcpListener, tx: Sender<Msg>) {
+fn accept_loop(listener: TcpListener, tx: Sender<Msg>, ready: &str) {
     let open = Arc::new(AtomicUsize::new(0));
     for mut stream in listener.incoming().flatten() {
         if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             open.fetch_sub(1, Ordering::SeqCst);
-            let _ = writeln!(stream, "{}", json!({"id": null, "ok": false, "error": "too many control connections"}));
+            let _ = writeln!(stream, "{}", wire::rejection(wire::Code::Busy, "too many control connections"));
             continue;
         }
         let slot = Slot(Arc::clone(&open));
         let tx = tx.clone();
+        let ready = ready.to_string();
         let _ = std::thread::Builder::new().name("bridge-control-conn".into()).spawn(move || {
             let _slot = slot;
-            serve_tcp(stream, tx);
+            serve_tcp(stream, tx, &ready);
         });
     }
 }
 
-fn serve_tcp(stream: TcpStream, tx: Sender<Msg>) {
+fn serve_tcp(stream: TcpStream, tx: Sender<Msg>, ready: &str) {
     let Ok(read) = stream.try_clone() else { return };
     let mut out = stream;
+    if writeln!(out, "{ready}").is_err() {
+        return;
+    }
     let mut reader = BufReader::new(read);
     let mut buf = Vec::new();
     loop {
@@ -131,10 +135,16 @@ fn read_stdin(tx: Sender<Msg>) {
 pub fn run(mut bridge: Bridge, control: Option<u16>) -> Result<End, String> {
     let (tx, rx): (Sender<Msg>, Receiver<Msg>) = channel();
     if let Some(port) = control {
-        listen(port, tx.clone())?;
+        listen(port, tx.clone(), wire::ready(&bridge, "tcp"))?;
+    }
+    let stdout = std::io::stdout();
+    {
+        let mut o = stdout.lock();
+        if let Err(e) = writeln!(o, "{}", wire::ready(&bridge, "stdio")).and_then(|()| o.flush()) {
+            return Ok(End::Io(format!("stdout: {e}")));
+        }
     }
     std::thread::Builder::new().name("bridge-stdin".into()).spawn(move || read_stdin(tx)).map_err(|e| e.to_string())?;
-    let stdout = std::io::stdout();
     let end = loop {
         match rx.recv_timeout(TICK) {
             Ok(Msg::Line(line, sink)) => {

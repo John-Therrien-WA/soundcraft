@@ -29,7 +29,7 @@ fn check_positions(first: &Value, second: &Value, t: Duration) {
 #[test]
 fn the_transport_runs_on_the_silent_clock() {
     let mut b = Proc::spawn(&["--no-audio"]);
-    b.execute("session.new", json!({"sample_rate": 48000}));
+    b.ok("session.new", json!({"sample_rate": 48000}));
     let t0 = Instant::now();
     let (first, second) = play_and_read(&mut b);
     check_positions(&first, &second, t0.elapsed());
@@ -50,8 +50,8 @@ fn the_transport_runs_on_the_default_output() {
     let tone = dir.join("Tone.wav");
     sine_wav(&tone, 0.1, 2.0); // -20 dBFS
     let mut b = Proc::spawn(&[]);
-    b.execute("session.new", json!({"sample_rate": 48000}));
-    b.execute("file.import_audio", json!({"path": tone.to_str().unwrap()}));
+    b.ok("session.new", json!({"sample_rate": 48000}));
+    b.ok("file.import_audio", json!({"path": tone.to_str().unwrap()}));
     let t0 = Instant::now();
     let (first, second) = play_and_read(&mut b);
     check_positions(&first, &second, t0.elapsed());

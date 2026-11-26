@@ -1,14 +1,17 @@
-//! The bridge: an engine answering control-protocol methods without a window, and the audio
-//! player its transport requests reach.
+//! The bridge: an engine answering calls without a window, and the audio player its transport
+//! requests reach. Its command table is the engine's (every command by its own name) and a few of
+//! the bridge's own ([`OWN`]); `commands.list` describes them all.
 //!
 //! The transport glue follows the app's (`ui-egui/src/lib.rs`, `handle_transport`, `start_play`,
 //! `stop_play`): commands queue [`TransportRequest`]s on the engine, the bridge turns them into
 //! [`Player`] calls after each command, and while playing it reads the player's position back
 //! into `engine.transport`, so upstream's own `transport.status` command reports it too.
 
+use crate::wire::{CallError, Code};
 use serde_json::{Value, json};
+use soundcraft_engine::cmd::{command_specs, find_command};
 use soundcraft_engine::{Engine, TransportRequest};
-use soundcraft_playback::{OutputTrouble, Player};
+use soundcraft_playback::{OutputTrouble, Player, loops};
 use soundcraft_time::{Range, Samples};
 use std::time::{Duration, Instant};
 
@@ -16,6 +19,23 @@ use std::time::{Duration, Instant};
 const PLAY_COMMANDS: [&str; 4] = ["transport.play", "transport.toggle", "transport.play_selection", "transport.half_speed"];
 /// How long a play attempt after a stall may sit still before the stall counts as unrecovered.
 const PROBE: Duration = Duration::from_millis(1500);
+
+/// The bridge's own commands: name, summary, argument shape, whether it changes the session.
+/// `transport.status` stands in for the engine's command of that name.
+const OWN: [(&str, &str, &str, bool); 5] = [
+    ("commands.list", "List every command: name, summary, argument shape, whether it changes the session", "{}", false),
+    (
+        "transport.status",
+        "The transport as it plays: playing, position, the place on the tempo map every plugin is told, the output device and any trouble",
+        "{}",
+        false,
+    ),
+    ("audio.devices", "The output devices with their sample rates and buffer ranges", "{}", false),
+    ("engine.parity", "Upstream's parity report", "{}", false),
+    ("bridge.quit", "End the bridge after this reply", "{}", false),
+];
+/// Engine commands the table leaves out: `commands.list` replaces the engine's own listing.
+const LEFT_OUT: [&str; 1] = ["engine.commands"];
 
 /// Why the output stopped, and whether playing again is worth one try.
 struct Trouble {
@@ -35,6 +55,8 @@ pub struct Bridge {
     /// After a stall: when the retry began and where the position stood once it played. The stall clears once the
     /// position moves, and stands again if it does not within [`PROBE`].
     probe: Option<(Instant, Option<Samples>)>,
+    /// The loop the player goes round while it plays one (as the player filters it).
+    looping: Option<Range>,
     quit: bool,
 }
 
@@ -42,7 +64,7 @@ impl Bridge {
     /// A bridge playing through `player` (opened on `engine`'s session).
     pub fn new(engine: Engine, player: Player) -> Bridge {
         let sent_rev = engine.revision;
-        Bridge { engine, player, sent_rev, trouble: None, probe: None, quit: false }
+        Bridge { engine, player, sent_rev, trouble: None, probe: None, looping: None, quit: false }
     }
 
     /// A bridge on upstream's silent clock: the transport and the mix run in real time and no
@@ -61,47 +83,76 @@ impl Bridge {
         self.quit
     }
 
-    /// Answer one control-protocol method.
-    pub fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    /// Every command name the bridge answers, the bridge's own first.
+    pub fn command_names(&self) -> Vec<&'static str> {
+        OWN.iter().map(|c| c.0).chain(self.engine_commands().map(|c| c.id)).collect()
+    }
+
+    /// The engine's commands in the table: all but those the bridge answers itself or leaves out.
+    fn engine_commands(&self) -> impl Iterator<Item = &'static soundcraft_engine::cmd::CommandSpec> {
+        command_specs().iter().filter(|c| !LEFT_OUT.contains(&c.id) && !OWN.iter().any(|o| o.0 == c.id))
+    }
+
+    /// `commands.list`: name, summary, argument shape and whether it changes the session (an
+    /// engine command that is journalled does), for every command.
+    fn commands_list(&self) -> Value {
+        let own = OWN.iter().map(|(name, summary, args, mutates)| json!({"name": name, "summary": summary, "args": args, "mutates": mutates}));
+        let engine = self.engine_commands().map(|c| json!({"name": c.id, "summary": c.label, "args": c.params, "mutates": c.journal}));
+        json!({"commands": own.chain(engine).collect::<Vec<_>>()})
+    }
+
+    /// Answer one call: a command of the table by its name, with its arguments.
+    pub fn call(&mut self, name: &str, args: Value) -> Result<Value, CallError> {
         self.tick();
-        match method {
-            "engine.execute" | "command" => {
-                let id = params.get("command").or_else(|| params.get("id")).and_then(Value::as_str).ok_or("`command` required")?;
-                let p = params.get("params").cloned().unwrap_or_else(|| json!({}));
-                self.execute(id, &p)
-            }
-            "engine.commands" => self.engine.execute("engine.commands", &params).map_err(|e| e.to_string()),
-            "engine.parity" => Ok(soundcraft_engine::catalog::parity_json()),
-            "session.inspect" | "document.inspect" => {
-                Ok(soundcraft_engine::inspect::session(&self.engine, params.get("detail").and_then(Value::as_str) == Some("full")))
-            }
+        match name {
+            "commands.list" => Ok(self.commands_list()),
             "transport.status" => Ok(self.status()),
-            // The transport commands as methods of their own: `transport.play {from?}` is
-            // `engine.execute {command: "transport.play", params: {from?}}`.
-            m if m.starts_with("transport.") => self.execute(m, &params),
-            "devices" | "audio.devices" => Ok(crate::audio::devices_json()),
-            "bridge.quit" | "app.quit" => {
+            "audio.devices" => Ok(crate::audio::devices_json()),
+            "engine.parity" => Ok(soundcraft_engine::catalog::parity_json()),
+            "bridge.quit" => {
                 self.quit = true;
                 Ok(json!({}))
             }
-            m if m.starts_with("ui.") => Err(format!("`{m}` needs the desktop app; the bridge has no window")),
-            other => Err(format!("unknown method `{other}`")),
+            m if m.starts_with("ui.") => Err(CallError::new(Code::Unsupported, format!("`{m}` needs the desktop app; the bridge has no window"))),
+            m if !LEFT_OUT.contains(&m) && find_command(m).is_some() => self.execute(m, &args),
+            other => Err(CallError::new(Code::UnknownCommand, format!("unknown command `{other}`; `commands.list` lists them"))),
         }
     }
 
-    /// The transport and the output device: position in session samples, read from the player.
+    /// The transport and the output device: position in session samples, read from the player,
+    /// and the place on the tempo map as every plugin is told it (`soundcraft_mix::transport_at`,
+    /// the struct the mixer hands the plugins, so the two never disagree).
     pub fn status(&mut self) -> Value {
         self.tick();
         let t = self.engine.transport;
-        let rate = self.engine.session().sample_rate.hz();
+        let s = self.engine.session();
+        let rate = s.sample_rate.hz();
+        let looping = self.looping.filter(|_| t.playing);
+        let m = soundcraft_mix::transport_at(s, t.position, t.playing, t.recording, looping);
         let p = &self.player;
         json!({
             "playing": t.playing,
             "recording": t.recording,
             "position": t.position,
-            "seconds": if rate > 0 { t.position as f64 / f64::from(rate) } else { 0.0 },
+            "seconds": m.seconds,
             "sample_rate": rate,
             "speed": p.speed(),
+            "musical": {
+                "tempo": m.tempo,
+                "numerator": m.numerator,
+                "denominator": m.denominator,
+                "quarters": m.quarters,
+                "bar": m.bar,
+                "bar_start": m.bar_start,
+                "loop": m.cycle.map(|c| json!({
+                    "start": c.start_samples,
+                    "end": c.end_samples,
+                    "start_seconds": c.start_seconds,
+                    "end_seconds": c.end_seconds,
+                    "start_quarters": c.start_quarters,
+                    "end_quarters": c.end_quarters,
+                })),
+            },
             "device": {
                 "name": p.device_name,
                 "sample_rate": p.device_rate,
@@ -132,18 +183,18 @@ impl Bridge {
         let _ = self.player.idle();
     }
 
-    fn execute(&mut self, id: &str, params: &Value) -> Result<Value, String> {
+    fn execute(&mut self, id: &str, params: &Value) -> Result<Value, CallError> {
         if PLAY_COMMANDS.contains(&id)
             && let Some(t) = &self.trouble
         {
             if !t.mends {
-                return Err(format!("`{id}`: the audio output is down ({}); restart the bridge", t.what));
+                return Err(CallError::new(Code::OutputDown, format!("`{id}`: the audio output is down ({}); restart the bridge", t.what)));
             }
             if self.probe.is_none() {
                 self.probe = Some((Instant::now(), None));
             }
         }
-        let r = self.engine.execute(id, params).map_err(|e| e.to_string());
+        let r = self.engine.execute(id, params).map_err(CallError::from);
         let refused = self.handle_transport();
         self.send_session();
         match (r, refused) {
@@ -205,7 +256,7 @@ impl Bridge {
 
     /// Turn the engine's queued transport requests into player calls. Returns the refusal of a
     /// request the bridge cannot serve.
-    fn handle_transport(&mut self) -> Option<String> {
+    fn handle_transport(&mut self) -> Option<CallError> {
         let mut refused = None;
         for r in std::mem::take(&mut self.engine.transport_requests) {
             match r {
@@ -225,6 +276,7 @@ impl Bridge {
                 TransportRequest::PlayFrom(at) => {
                     if self.engine.transport.playing {
                         self.player.play(at, None, None);
+                        self.looping = None;
                         self.engine.transport.position = at;
                     } else {
                         self.start_play(at, None, None);
@@ -238,7 +290,7 @@ impl Bridge {
                         self.play_from_selection();
                     }
                 }
-                TransportRequest::Record => refused = Some("transport.record: the bridge does not record yet".to_string()),
+                TransportRequest::Record => refused = Some(CallError::new(Code::Unsupported, "transport.record: the bridge does not record yet")),
                 TransportRequest::Locate(at) => {
                     if self.engine.transport.playing {
                         self.player.locate(at);
@@ -287,6 +339,7 @@ impl Bridge {
         self.sent_rev = self.engine.revision;
         self.player.update_session(self.engine.session_arc());
         self.player.play(from, end, looped);
+        self.looping = looped.filter(|l| loops(*l));
         self.engine.transport.playing = true;
         self.engine.transport.position = from;
     }
@@ -298,6 +351,7 @@ impl Bridge {
         // Half speed is a command of its own; Stop must not leave that rate for the next Play.
         self.player.set_speed(1.0);
         self.player.stop();
+        self.looping = None;
         self.engine.transport.playing = false;
         self.engine.transport.recording = false;
         if self.engine.session().edit.insertion_follows_playback {
@@ -315,7 +369,7 @@ mod tests {
 
     fn bridge() -> Bridge {
         let mut b = Bridge::silent(Engine::default());
-        b.call("engine.execute", json!({"command": "session.new", "params": {"sample_rate": 48000}})).unwrap();
+        b.call("session.new", json!({"sample_rate": 48000})).unwrap();
         b
     }
 
@@ -357,8 +411,7 @@ mod tests {
         // Locate while stopped moves the stopped playhead, and upstream's command agrees.
         b.call("transport.locate", json!({"at": {"seconds": 2.0}})).unwrap();
         assert_eq!(b.status()["position"], 96_000);
-        let engine_view = b.call("engine.execute", json!({"command": "transport.status"})).unwrap();
-        assert_eq!(engine_view["position"], 96_000);
+        assert_eq!(b.engine.transport.position, 96_000, "upstream's own transport agrees");
     }
 
     #[test]
@@ -393,7 +446,8 @@ mod tests {
         assert!(s["trouble"].as_str().unwrap().contains("disconnected"), "{s}");
         for m in ["transport.play", "transport.toggle", "transport.play_selection", "transport.half_speed"] {
             let e = b.call(m, json!({})).unwrap_err();
-            assert!(e.contains("disconnected") && e.contains("restart"), "{m}: {e}");
+            assert_eq!(e.code, Code::OutputDown, "{m}: {e:?}");
+            assert!(e.message.contains("disconnected") && e.message.contains("restart"), "{m}: {e:?}");
         }
         assert_eq!(b.status()["playing"], false);
         // Stopping and locating still work.
@@ -428,11 +482,11 @@ mod tests {
         let mut b = bridge();
         b.call("transport.play", json!({"from": 48_000})).unwrap();
         assert_eq!(b.status()["playing"], true);
-        b.call("engine.execute", json!({"command": "session.new", "params": {}})).unwrap();
+        b.call("session.new", json!({})).unwrap();
         let s = b.status();
         assert_eq!((s["playing"].as_bool(), s["position"].as_i64()), (Some(false), Some(0)), "{s}");
         assert!(!b.player().is_playing());
         let e = b.call("transport.record", json!({})).unwrap_err();
-        assert!(e.contains("does not record"), "{e}");
+        assert_eq!(e.code, Code::Unsupported, "{e:?}");
     }
 }

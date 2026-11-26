@@ -9,7 +9,7 @@ use serde_json::json;
 #[test]
 fn the_output_devices_are_listed() {
     let mut b = Proc::spawn(&["--no-audio"]);
-    let d = b.ok("devices", json!({}));
+    let d = b.ok("audio.devices", json!({}));
     let outs = d["outputs"].as_array().unwrap();
     for o in outs {
         assert!(o["name"].is_string() && o["buffer_sizes"].is_array(), "{o}");

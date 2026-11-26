@@ -15,6 +15,7 @@ workspace = true
 
 [dependencies]
 soundcraft-engine.workspace = true
+soundcraft-mix.workspace = true
 soundcraft-playback.workspace = true
 soundcraft-time.workspace = true
 wild-animal-plugins = { path = "../../crates/wild-animal-plugins" }

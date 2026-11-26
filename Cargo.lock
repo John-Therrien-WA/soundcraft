@@ -4974,6 +4974,7 @@ dependencies = [
  "log",
  "serde_json",
  "soundcraft-engine",
+ "soundcraft-mix",
  "soundcraft-playback",
  "soundcraft-time",
  "wild-animal-plugins",

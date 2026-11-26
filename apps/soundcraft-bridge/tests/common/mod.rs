@@ -29,14 +29,17 @@ impl Proc {
         let stdin = child.stdin.take();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let (log, drain) = drain_stderr(child.stderr.take().unwrap());
-        Proc { child, stdin, stdout, next: 1, log, drain: Some(drain) }
+        let mut p = Proc { child, stdin, stdout, next: 1, log, drain: Some(drain) };
+        let ready = p.read_reply();
+        assert_ready(&ready, "stdio");
+        p
     }
 
-    /// Send one request; return the whole reply object (its `id` checked).
-    pub fn request(&mut self, method: &str, params: Value) -> Value {
+    /// Send one call; return the whole reply object (its `id` checked).
+    pub fn request(&mut self, name: &str, args: Value) -> Value {
         let id = self.next;
         self.next += 1;
-        let line = json!({"id": id, "method": method, "params": params}).to_string();
+        let line = json!({"id": id, "name": name, "args": args}).to_string();
         writeln!(self.stdin.as_mut().unwrap(), "{line}").unwrap();
         let mut reply = String::new();
         self.stdout.read_line(&mut reply).unwrap();
@@ -45,15 +48,11 @@ impl Proc {
         v
     }
 
-    /// Send one request that must succeed; return its result.
-    pub fn ok(&mut self, method: &str, params: Value) -> Value {
-        let v = self.request(method, params);
-        assert_eq!(v["ok"], true, "{method}: {v}");
-        v["result"].clone()
-    }
-
-    pub fn execute(&mut self, command: &str, params: Value) -> Value {
-        self.ok("engine.execute", json!({"command": command, "params": params}))
+    /// Send one call that must succeed; return its value.
+    pub fn ok(&mut self, name: &str, args: Value) -> Value {
+        let v = self.request(name, args);
+        assert!(v.get("error").is_none() && v.get("value").is_some(), "{name}: {v}");
+        v["value"].clone()
     }
 
     /// Close stdin and wait: the exit status and stderr.
@@ -140,6 +139,13 @@ pub fn drain_stderr(err: impl std::io::Read + Send + 'static) -> (Arc<Mutex<Vec<
     (log, handle)
 }
 
+/// The `ready` line every connection opens with: the kit's wire version 1 and the command names.
+pub fn assert_ready(v: &Value, via: &str) {
+    assert_eq!((v["event"].as_str(), v["data"]["wire"].as_u64(), v["data"]["via"].as_str()), (Some("ready"), Some(1), Some(via)), "{v}");
+    let names = v["data"]["commands"].as_array().unwrap();
+    assert!(names.contains(&json!("commands.list")) && names.contains(&json!("transport.play")), "{v}");
+}
+
 /// A TCP client of the control port.
 pub struct Tcp {
     out: std::net::TcpStream,
@@ -152,6 +158,13 @@ impl Tcp {
         out.set_read_timeout(Some(std::time::Duration::from_secs(30))).unwrap();
         let input = BufReader::new(out.try_clone().unwrap());
         Tcp { out, input }
+    }
+
+    /// Connect and read the `ready` line.
+    pub fn open(port: u16) -> Tcp {
+        let mut c = Tcp::connect(port);
+        assert_ready(&c.reply(), "tcp");
+        c
     }
 
     pub fn send_raw(&mut self, bytes: &[u8]) {
@@ -172,8 +185,8 @@ impl Tcp {
         self.try_reply().expect("the connection was closed")
     }
 
-    pub fn request(&mut self, method: &str, params: Value) -> Value {
-        self.send_raw(format!("{}\n", json!({"id": "t", "method": method, "params": params})).as_bytes());
+    pub fn request(&mut self, name: &str, args: Value) -> Value {
+        self.send_raw(format!("{}\n", json!({"id": "t", "name": name, "args": args})).as_bytes());
         self.reply()
     }
 }

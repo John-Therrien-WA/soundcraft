@@ -18,7 +18,7 @@ use serde_json::json;
 #[test]
 fn wa_plugins_are_listed_inserted_and_rendered() {
     let mut b = Proc::spawn(&["--no-audio"]);
-    let list = b.execute("engine.plugins", json!({}));
+    let list = b.ok("engine.plugins", json!({}));
     let ids: Vec<&str> = list.as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
     for id in ["wa_eq7", "wa_compressor", "eq_7band", "compressor"] {
         assert!(ids.contains(&id), "{id} missing from {ids:?}");
@@ -27,17 +27,17 @@ fn wa_plugins_are_listed_inserted_and_rendered() {
     let dir = tmpdir("wa-plugins");
     let tone = dir.join("Tone.wav");
     sine_wav(&tone, 0.5, 1.0);
-    b.execute("session.new", json!({"name": "WA", "sample_rate": 48000}));
-    b.execute("file.import_audio", json!({"path": tone.to_str().unwrap()}));
+    b.ok("session.new", json!({"name": "WA", "sample_rate": 48000}));
+    b.ok("file.import_audio", json!({"path": tone.to_str().unwrap()}));
     let track = b.ok("session.inspect", json!({"detail": "summary"}))["tracks"][0]["id"].clone();
     let bounce = |b: &mut Proc, name: &str| {
         let out = dir.join(name);
-        b.execute("file.bounce_mix", json!({"path": out.to_str().unwrap(), "start": 0, "end": 48000, "bit_depth": "32f", "dither": false}));
+        b.ok("file.bounce_mix", json!({"path": out.to_str().unwrap(), "start": 0, "end": 48000, "bit_depth": "32f", "dither": false}));
         (peak_in(&out, 0.0, 0.002), peak_in(&out, 0.3, 1.0))
     };
     let (_, dry) = bounce(&mut b, "dry.wav");
-    b.execute("mix.insert", json!({"track": track, "slot": 0, "plugin": "wa_eq7", "params": {"output_gain": -6.0}}));
-    b.execute("mix.insert", json!({"track": track, "slot": 1, "plugin": "wa_compressor", "params": {"ratio": 1.0}}));
+    b.ok("mix.insert", json!({"track": track, "slot": 0, "plugin": "wa_eq7", "params": {"output_gain": -6.0}}));
+    b.ok("mix.insert", json!({"track": track, "slot": 1, "plugin": "wa_compressor", "params": {"ratio": 1.0}}));
     // The host pushes the insert's parameters on the first block and the plugin glides to them
     // from its defaults (a 20 ms time constant), so the level is read after 300 ms.
     let (head, wet) = bounce(&mut b, "wet.wav");

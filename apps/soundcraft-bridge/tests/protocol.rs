@@ -13,31 +13,31 @@ fn a_session_is_built_mixed_and_bounced_over_stdio() {
     sine_wav(&tone, 0.5, 1.0);
     let mut b = Proc::spawn(&["--no-audio"]);
 
-    let s = b.execute("session.new", json!({"name": "Bridge", "sample_rate": 48000}));
+    let s = b.ok("session.new", json!({"name": "Bridge", "sample_rate": 48000}));
     assert_eq!(s["sample_rate"], 48000, "{s}");
-    b.execute("file.import_audio", json!({"path": tone.to_str().unwrap()}));
+    b.ok("file.import_audio", json!({"path": tone.to_str().unwrap()}));
     let doc = b.ok("session.inspect", json!({"detail": "summary"}));
     let track = doc["tracks"][0]["id"].clone();
     assert!(track.is_number(), "{doc}");
 
     let bounce = |b: &mut Proc, name: &str| {
         let out = dir.join(name);
-        b.execute("file.bounce_mix", json!({"path": out.to_str().unwrap(), "start": 0, "end": 48000, "bit_depth": "32f", "dither": false}));
+        b.ok("file.bounce_mix", json!({"path": out.to_str().unwrap(), "start": 0, "end": 48000, "bit_depth": "32f", "dither": false}));
         peak(&out)
     };
     let unity = bounce(&mut b, "unity.wav");
     assert!(unity > 0.1, "the bounce carries the tone: peak {unity}");
-    b.execute("mix.volume", json!({"track": track, "db": -6.0}));
+    b.ok("mix.volume", json!({"track": track, "db": -6.0}));
     let down = bounce(&mut b, "down.wav");
     let db = 20.0 * (down / unity).log10();
     assert!((db + 6.0).abs() < 0.02, "mix.volume -6 dB moved the bounce by {db:.3} dB");
 
-    // Errors keep the reply shape and the process alive.
-    let bad = b.request("engine.execute", json!({"command": "mix.volume", "params": {"track": "Nope", "db": -6}}));
-    assert_eq!(bad["ok"], false);
-    assert!(bad["error"].as_str().unwrap().contains("Nope"), "{bad}");
-    assert_eq!(b.request("ui.click", json!({}))["ok"], false);
-    assert_eq!(b.request("no.such.method", json!({}))["ok"], false);
+    // Errors carry a code and a message, and the process lives on.
+    let bad = b.request("mix.volume", json!({"track": "Nope", "db": -6}));
+    assert_eq!(bad["error"]["code"], "bad_args", "{bad}");
+    assert!(bad["error"]["message"].as_str().unwrap().contains("Nope"), "{bad}");
+    assert_eq!(b.request("ui.click", json!({}))["error"]["code"], "unsupported");
+    assert_eq!(b.request("no.such.command", json!({}))["error"]["code"], "unknown_command");
 
     let (status, stderr) = b.finish();
     assert!(status.success(), "closing stdin ends the bridge cleanly: {status:?} {stderr}");
@@ -61,37 +61,13 @@ fn bad_arguments_exit_with_2() {
 
 #[test]
 fn the_control_port_speaks_the_same_protocol() {
-    use std::io::{BufRead, BufReader, Write};
-    let mut child = common::bin()
-        .args(["--no-audio", "--control", "0"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut err = BufReader::new(child.stderr.take().unwrap());
-    let port = loop {
-        let mut line = String::new();
-        assert!(err.read_line(&mut line).unwrap() > 0, "no port announced");
-        if let Some(p) = line.trim().strip_prefix("SOUNDCRAFT_CONTROL_PORT=") {
-            break p.parse::<u16>().unwrap();
-        }
-    };
-    let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    c.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
-    writeln!(c, r#"{{"id":"t1","method":"engine.execute","params":{{"command":"track.new","params":{{"count":2,"format":"stereo"}}}}}}"#).unwrap();
-    writeln!(c, r#"{{"id":"t2","method":"session.inspect","params":{{}}}}"#).unwrap();
-    let mut r = BufReader::new(c);
-    let mut line = String::new();
-    r.read_line(&mut line).unwrap();
-    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!((v["id"].as_str(), v["ok"].as_bool()), (Some("t1"), Some(true)), "{line}");
-    line.clear();
-    r.read_line(&mut line).unwrap();
-    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(v["result"]["tracks"].as_array().map(Vec::len), Some(2), "{line}");
-    drop(child.stdin.take());
-    assert!(child.wait().unwrap().success());
+    let b = Proc::spawn(&["--no-audio", "--control", "0"]);
+    let mut c = common::Tcp::open(b.port());
+    let r = c.request("track.new", json!({"count": 2, "format": "stereo"}));
+    assert_eq!(r["id"], "t", "{r}");
+    assert_eq!(r["value"]["tracks"].as_array().map(Vec::len), Some(2), "{r}");
+    let (status, stderr) = b.finish();
+    assert!(status.success(), "{stderr}");
 }
 
 #[test]
@@ -100,18 +76,17 @@ fn stdin_lines_that_are_not_requests_are_answered_and_not_fatal() {
 
     b.send_raw(b"\xff\xfe not utf-8\n");
     let r = b.read_reply();
-    assert_eq!((r["id"].is_null(), r["ok"].as_bool()), (true, Some(false)), "{r}");
-    assert!(r["error"].as_str().unwrap().contains("UTF-8"), "{r}");
+    assert_eq!((r["id"].is_null(), r["error"]["code"].as_str()), (true, Some("wire")), "{r}");
+    assert!(r["error"]["message"].as_str().unwrap().contains("UTF-8"), "{r}");
 
     b.send_raw(&common::oversized_line());
     let r = b.read_reply();
-    assert_eq!(r["ok"], false, "{r}");
-    assert!(r["error"].as_str().unwrap().contains("longer than"), "{r}");
+    assert!(r["error"]["message"].as_str().unwrap().contains("longer than"), "{r}");
 
     b.send_raw(b"{not json\n");
-    assert!(b.read_reply()["error"].as_str().unwrap().starts_with("bad JSON"));
+    assert!(b.read_reply()["error"]["message"].as_str().unwrap().starts_with("bad JSON"));
     b.send_raw(b"{\"id\": 9}\n");
-    assert!(b.read_reply()["error"].as_str().unwrap().contains("`method` required"));
+    assert!(b.read_reply()["error"]["message"].as_str().unwrap().contains("`name` required"));
 
     // The process is alive and in step with the stream: the next request gets its own reply.
     assert_eq!(b.ok("transport.status", json!({}))["playing"], false);

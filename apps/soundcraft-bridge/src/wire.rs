@@ -1,10 +1,96 @@
-//! The wire format: one JSON request per line in, one JSON reply per line out
-//! (`{"id", "ok": true, "result"}` or `{"id", "ok": false, "error"}`), as upstream's control
-//! channel has it (`docs/control-protocol.md`).
+//! The wire: the app kit's line protocol (`universal-tools/desktop-apps/kit`, wire version 1), so
+//! the bridge is one more engine behind the same door. One JSON object per line both ways:
+//!
+//! - first, on every connection, `{"event": "ready", "data": {"wire": 1, "door":
+//!   "soundcraft-bridge", "pid", "via", "commands": [names]}}`;
+//! - a call `{"id", "name", "args"}` (`args` a JSON object, `{}` when left out);
+//! - its reply `{"id", "value"}`, or `{"id", "error": {"code", "message"}}` where `code` is a
+//!   stable word ([`Code`]); a line that is not a call is answered with `"id": null`.
 
 use crate::Bridge;
 use serde_json::{Value, json};
+use soundcraft_engine::EngineError;
 use std::io::{BufRead, Read};
+
+/// The kit's wire version this door speaks.
+pub const WIRE: u32 = 1;
+
+/// Why a call failed, as a stable word a caller can branch on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Code {
+    /// The line is not a call: not JSON, not UTF-8, too long, no `name`, `args` not an object.
+    Wire,
+    /// Too many control connections are open.
+    Busy,
+    UnknownCommand,
+    /// The command's arguments are wrong.
+    BadArgs,
+    /// The command cannot run in the session's present state (no tracks, no selection, ...).
+    Disabled,
+    NotFound,
+    Io,
+    /// The bridge or the engine does not do this (recording, anything needing a window).
+    Unsupported,
+    /// The audio output is down and the command needs it.
+    OutputDown,
+    Internal,
+}
+
+impl Code {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Code::Wire => "wire",
+            Code::Busy => "busy",
+            Code::UnknownCommand => "unknown_command",
+            Code::BadArgs => "bad_args",
+            Code::Disabled => "disabled",
+            Code::NotFound => "not_found",
+            Code::Io => "io",
+            Code::Unsupported => "unsupported",
+            Code::OutputDown => "output_down",
+            Code::Internal => "internal",
+        }
+    }
+}
+
+/// A call that failed: its code and a message for people.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallError {
+    pub code: Code,
+    pub message: String,
+}
+
+impl CallError {
+    pub fn new(code: Code, message: impl Into<String>) -> CallError {
+        CallError { code, message: message.into() }
+    }
+
+    /// The reply line's `error` object.
+    pub fn json(&self) -> Value {
+        json!({"code": self.code.as_str(), "message": self.message})
+    }
+}
+
+impl From<EngineError> for CallError {
+    fn from(e: EngineError) -> CallError {
+        let code = match &e {
+            EngineError::UnknownCommand(_) => Code::UnknownCommand,
+            EngineError::Disabled(..) => Code::Disabled,
+            EngineError::BadParams(..) => Code::BadArgs,
+            EngineError::NotFound(_) => Code::NotFound,
+            EngineError::Io(_) => Code::Io,
+            EngineError::Unsupported(_) => Code::Unsupported,
+            EngineError::Internal(..) => Code::Internal,
+        };
+        CallError::new(code, e.to_string())
+    }
+}
+
+/// The first line on a connection: the wire version and every command name.
+pub fn ready(bridge: &Bridge, via: &str) -> String {
+    json!({"event": "ready", "data": {"wire": WIRE, "door": "soundcraft-bridge", "pid": std::process::id(), "via": via, "commands": bridge.command_names()}})
+        .to_string()
+}
 
 /// Longest accepted request line (bytes, without the newline): the app's bound, room for the
 /// largest plugin state `mix.insert_state` carries plus 1 MiB of JSON around it.
@@ -24,9 +110,9 @@ pub enum Next {
     Failed(String),
 }
 
-/// The reply for a request that never became a line.
-pub fn rejection(error: &str) -> String {
-    json!({"id": null, "ok": false, "error": error}).to_string()
+/// The reply to a line that is not a call.
+pub fn rejection(code: Code, message: &str) -> String {
+    json!({"id": null, "error": CallError::new(code, message).json()}).to_string()
 }
 
 /// Read the next request from `reader`: blank lines are skipped, and a line that is too long or
@@ -36,13 +122,13 @@ pub fn next_request(reader: &mut impl BufRead, buf: &mut Vec<u8>, max: usize) ->
         match read_bounded_line(reader, buf, max) {
             Ok(true) => {}
             Ok(false) => return Next::Eof,
-            Err(ReadError::TooLong) => return Next::Reject(rejection(&format!("request line longer than {max} bytes; it was skipped"))),
+            Err(ReadError::TooLong) => return Next::Reject(rejection(Code::Wire, &format!("request line longer than {max} bytes; it was skipped"))),
             Err(ReadError::Io(e)) => return Next::Failed(e),
         }
         match std::str::from_utf8(buf) {
             Ok(line) if line.trim().is_empty() => {}
             Ok(line) => return Next::Line(line.to_string()),
-            Err(_) => return Next::Reject(rejection("request line is not UTF-8; it was skipped")),
+            Err(_) => return Next::Reject(rejection(Code::Wire, "request line is not UTF-8; it was skipped")),
         }
     }
 }
@@ -100,20 +186,22 @@ fn skip_line(reader: &mut impl BufRead) -> std::io::Result<()> {
     }
 }
 
-/// Answer one request line with one reply line (no newline).
+/// Answer one call line with one reply line (no newline).
 pub fn answer(bridge: &mut Bridge, line: &str) -> String {
     let msg = match serde_json::from_str::<Value>(line) {
         Ok(m) => m,
-        Err(e) => return json!({"id": null, "ok": false, "error": format!("bad JSON: {e}")}).to_string(),
+        Err(e) => return rejection(Code::Wire, &format!("bad JSON: {e}")),
     };
     let id = msg.get("id").cloned().unwrap_or(Value::Null);
-    let Some(method) = msg.get("method").and_then(Value::as_str) else {
-        return json!({"id": id, "ok": false, "error": "`method` required"}).to_string();
+    let outcome = match (msg.get("name").and_then(Value::as_str), msg.get("args")) {
+        (None, _) => Err(CallError::new(Code::Wire, "`name` required")),
+        (Some(name), None) => bridge.call(name, json!({})),
+        (Some(name), Some(args)) if args.is_object() => bridge.call(name, args.clone()),
+        (Some(name), Some(_)) => Err(CallError::new(Code::Wire, format!("`{name}`: `args` must be a JSON object"))),
     };
-    let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
-    match bridge.call(method, params) {
-        Ok(result) => json!({"id": id, "ok": true, "result": result}),
-        Err(error) => json!({"id": id, "ok": false, "error": error}),
+    match outcome {
+        Ok(value) => json!({"id": id, "value": value}),
+        Err(e) => json!({"id": id, "error": e.json()}),
     }
     .to_string()
 }
@@ -148,7 +236,7 @@ mod tests {
         // A small buffer makes the skip cross several fills.
         let mut r = std::io::BufReader::with_capacity(16, &input[..]);
         let mut buf = Vec::new();
-        let rejected = |n: Next| matches!(n, Next::Reject(m) if m.contains("\"ok\":false"));
+        let rejected = |n: Next| matches!(n, Next::Reject(m) if m.contains("\"code\":\"wire\""));
         assert!(rejected(next_request(&mut r, &mut buf, 100)));
         assert_eq!(next_request(&mut r, &mut buf, 100), Next::Line("ok".into()));
         assert!(rejected(next_request(&mut r, &mut buf, 100)), "not UTF-8");
@@ -159,14 +247,14 @@ mod tests {
     #[test]
     fn replies_carry_the_id_and_the_outcome() {
         let mut b = Bridge::silent(soundcraft_engine::Engine::default());
-        let ok: Value = serde_json::from_str(&answer(&mut b, r#"{"id":7,"method":"session.inspect"}"#)).unwrap();
-        assert_eq!((ok["id"].as_i64(), ok["ok"].as_bool()), (Some(7), Some(true)), "{ok}");
-        assert!(ok["result"]["tracks"].is_array());
-        let bad: Value = serde_json::from_str(&answer(&mut b, r#"{"id":"x","method":"nope"}"#)).unwrap();
-        assert_eq!((bad["id"].as_str(), bad["ok"].as_bool()), (Some("x"), Some(false)));
-        assert!(bad["error"].as_str().unwrap().contains("unknown method"));
+        let ok: Value = serde_json::from_str(&answer(&mut b, r#"{"id":7,"name":"session.inspect"}"#)).unwrap();
+        assert_eq!(ok["id"].as_i64(), Some(7), "{ok}");
+        assert!(ok["value"]["tracks"].is_array(), "{ok}");
+        let bad: Value = serde_json::from_str(&answer(&mut b, r#"{"id":"x","name":"nope","args":{}}"#)).unwrap();
+        assert_eq!((bad["id"].as_str(), bad["error"]["code"].as_str()), (Some("x"), Some("unknown_command")), "{bad}");
         let junk: Value = serde_json::from_str(&answer(&mut b, "{not json")).unwrap();
-        assert_eq!(junk["ok"], false);
-        assert!(junk["error"].as_str().unwrap().starts_with("bad JSON"));
+        assert_eq!((junk["id"].is_null(), junk["error"]["code"].as_str()), (true, Some("wire")), "{junk}");
+        let list: Value = serde_json::from_str(&answer(&mut b, r#"{"id":1,"name":"session.inspect","args":[1]}"#)).unwrap();
+        assert_eq!(list["error"]["code"], "wire", "{list}");
     }
 }

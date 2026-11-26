@@ -1,9 +1,9 @@
 use super::{
     CLAP_BEATTIME_FACTOR, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON, CLAP_EVENT_PARAM_VALUE,
     CLAP_EVENT_TRANSPORT, CLAP_SECTIME_FACTOR, CLAP_TRANSPORT_HAS_BEATS_TIMELINE, CLAP_TRANSPORT_HAS_SECONDS_TIMELINE, CLAP_TRANSPORT_HAS_TEMPO,
-    CLAP_TRANSPORT_HAS_TIME_SIGNATURE, CLAP_TRANSPORT_IS_PLAYING, CLAP_TRANSPORT_IS_RECORDING, MAX_STATE_BYTES, Transport, c_void, clap_event_header,
-    clap_event_midi, clap_event_note, clap_event_param_value, clap_event_transport, clap_input_events, clap_istream, clap_ostream,
-    clap_output_events,
+    CLAP_TRANSPORT_HAS_TIME_SIGNATURE, CLAP_TRANSPORT_IS_LOOP_ACTIVE, CLAP_TRANSPORT_IS_PLAYING, CLAP_TRANSPORT_IS_RECORDING, MAX_STATE_BYTES,
+    Transport, c_void, clap_event_header, clap_event_midi, clap_event_note, clap_event_param_value, clap_event_transport, clap_input_events,
+    clap_istream, clap_ostream, clap_output_events,
 };
 
 // ---- events --------------------------------------------------------------------------------
@@ -115,6 +115,10 @@ pub(super) fn transport_event(t: &Transport) -> clap_event_transport {
     if t.recording {
         flags |= CLAP_TRANSPORT_IS_RECORDING;
     }
+    if t.cycle.is_some() {
+        flags |= CLAP_TRANSPORT_IS_LOOP_ACTIVE;
+    }
+    let cycle = t.cycle.unwrap_or_default();
     clap_event_transport {
         header: clap_event_header {
             size: u32::try_from(size_of::<clap_event_transport>()).unwrap_or(u32::MAX),
@@ -128,10 +132,10 @@ pub(super) fn transport_event(t: &Transport) -> clap_event_transport {
         song_pos_seconds: fixed(t.seconds, CLAP_SECTIME_FACTOR),
         tempo: t.tempo,
         tempo_inc: 0.0,
-        loop_start_beats: 0,
-        loop_end_beats: 0,
-        loop_start_seconds: 0,
-        loop_end_seconds: 0,
+        loop_start_beats: fixed(cycle.start_quarters, CLAP_BEATTIME_FACTOR),
+        loop_end_beats: fixed(cycle.end_quarters, CLAP_BEATTIME_FACTOR),
+        loop_start_seconds: fixed(cycle.start_seconds, CLAP_SECTIME_FACTOR),
+        loop_end_seconds: fixed(cycle.end_seconds, CLAP_SECTIME_FACTOR),
         bar_start: fixed(t.bar_start, CLAP_BEATTIME_FACTOR),
         bar_number: i32::try_from(t.bar).unwrap_or(0),
         tsig_num: u16::try_from(t.numerator).unwrap_or(4),

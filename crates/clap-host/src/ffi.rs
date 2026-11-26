@@ -16,8 +16,8 @@ use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::{
     CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON, CLAP_EVENT_PARAM_VALUE, CLAP_EVENT_TRANSPORT,
     CLAP_TRANSPORT_HAS_BEATS_TIMELINE, CLAP_TRANSPORT_HAS_SECONDS_TIMELINE, CLAP_TRANSPORT_HAS_TEMPO, CLAP_TRANSPORT_HAS_TIME_SIGNATURE,
-    CLAP_TRANSPORT_IS_PLAYING, CLAP_TRANSPORT_IS_RECORDING, clap_event_header, clap_event_midi, clap_event_note, clap_event_param_value,
-    clap_event_transport, clap_input_events, clap_output_events,
+    CLAP_TRANSPORT_IS_LOOP_ACTIVE, CLAP_TRANSPORT_IS_PLAYING, CLAP_TRANSPORT_IS_RECORDING, clap_event_header, clap_event_midi, clap_event_note,
+    clap_event_param_value, clap_event_transport, clap_input_events, clap_output_events,
 };
 use clap_sys::ext::audio_ports::{CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_AUDIO_PORTS, clap_audio_port_info, clap_plugin_audio_ports};
 use clap_sys::ext::gui::{CLAP_EXT_GUI, clap_host_gui, clap_plugin_gui, clap_window};
@@ -134,28 +134,44 @@ mod hostwin;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use soundcraft_dsp::Cycle;
 
+    /// `clap_event_transport` as CLAP's `events.h` defines it (beats and seconds in 31-bit fixed
+    /// point, `bar_number` from 0, the loop valid only under `CLAP_TRANSPORT_IS_LOOP_ACTIVE`), for
+    /// the place the mixer's test works out by hand: 48 000 samples past a change from 4/4 at
+    /// 120 BPM to 3/4 at 90 BPM at quarter 8, so quarter 9.5, 5 s, bar index 2 starting at
+    /// quarter 8, looping from quarter 4 (2 s) to quarter 11 (6 s); then the same place stopped.
     #[test]
     fn the_transport_reaches_clap_in_fixed_point() {
+        let cycle =
+            Cycle { start_samples: 96_000, end_samples: 288_000, start_seconds: 2.0, end_seconds: 6.0, start_quarters: 4.0, end_quarters: 11.0 };
         let t = Transport {
             playing: true,
             tempo: 90.0,
             numerator: 3,
             denominator: 4,
-            samples: 96_000,
-            seconds: 2.0,
-            quarters: 3.5,
-            bar_start: 3.0,
-            bar: 1,
+            samples: 240_000,
+            seconds: 5.0,
+            quarters: 9.5,
+            bar_start: 8.0,
+            bar: 2,
+            cycle: Some(cycle),
             ..Transport::default()
         };
         let e = transport_event(&t);
         assert_eq!((e.header.type_, e.header.size as usize), (CLAP_EVENT_TRANSPORT, size_of::<clap_event_transport>()));
         assert_eq!(e.flags & CLAP_TRANSPORT_IS_PLAYING, CLAP_TRANSPORT_IS_PLAYING);
         assert_eq!(e.flags & CLAP_TRANSPORT_IS_RECORDING, 0);
-        assert_eq!((e.song_pos_beats, e.bar_start), (7 * CLAP_BEATTIME_FACTOR / 2, 3 * CLAP_BEATTIME_FACTOR));
-        assert_eq!(e.song_pos_seconds, 2 * CLAP_SECTIME_FACTOR);
-        assert_eq!((e.tempo, e.bar_number, e.tsig_num, e.tsig_denom), (90.0, 1, 3, 4));
+        assert_eq!((e.song_pos_beats, e.bar_start), (19 * CLAP_BEATTIME_FACTOR / 2, 8 * CLAP_BEATTIME_FACTOR));
+        assert_eq!(e.song_pos_seconds, 5 * CLAP_SECTIME_FACTOR);
+        assert_eq!((e.tempo, e.bar_number, e.tsig_num, e.tsig_denom), (90.0, 2, 3, 4));
+        assert_eq!(e.flags & CLAP_TRANSPORT_IS_LOOP_ACTIVE, CLAP_TRANSPORT_IS_LOOP_ACTIVE);
+        assert_eq!((e.loop_start_beats, e.loop_end_beats), (4 * CLAP_BEATTIME_FACTOR, 11 * CLAP_BEATTIME_FACTOR));
+        assert_eq!((e.loop_start_seconds, e.loop_end_seconds), (2 * CLAP_SECTIME_FACTOR, 6 * CLAP_SECTIME_FACTOR));
+        let stopped = transport_event(&Transport { playing: false, cycle: None, ..t });
+        assert_eq!(stopped.flags & (CLAP_TRANSPORT_IS_PLAYING | CLAP_TRANSPORT_IS_LOOP_ACTIVE), 0);
+        assert_eq!((stopped.song_pos_beats, stopped.bar_number, stopped.tempo), (19 * CLAP_BEATTIME_FACTOR / 2, 2, 90.0));
+        assert_eq!((stopped.loop_start_beats, stopped.loop_end_beats), (0, 0));
         let nan = transport_event(&Transport { quarters: f64::NAN, ..t });
         assert_eq!(nan.song_pos_beats, 0);
     }

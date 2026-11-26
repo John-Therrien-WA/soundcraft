@@ -185,6 +185,20 @@ pub struct Transport {
     /// Start of the current bar, in quarter notes, and its number (0 for the first bar).
     pub bar_start: f64,
     pub bar: i64,
+    /// The loop playback goes round, while it does (loop playback of a range); `None` otherwise.
+    pub cycle: Option<Cycle>,
+}
+
+/// A loop on the timeline, its ends in each of the timebases plugin formats ask for: CLAP takes
+/// beats and seconds, VST3 and Audio Units quarter notes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Cycle {
+    pub start_samples: i64,
+    pub end_samples: i64,
+    pub start_seconds: f64,
+    pub end_seconds: f64,
+    pub start_quarters: f64,
+    pub end_quarters: f64,
 }
 
 /// A realtime audio processor or instrument.

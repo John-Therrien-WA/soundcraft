@@ -1,14 +1,26 @@
-use super::{AutoParam, Samples, Session, TICKS_PER_QUARTER, Track, Transport, db_to_gain};
-use soundcraft_dsp::MIN_DB;
+use super::{AutoParam, Range, Samples, Session, TICKS_PER_QUARTER, Track, Transport, db_to_gain};
+use soundcraft_dsp::{Cycle, MIN_DB};
 use soundcraft_model::AutomationLane;
 
-pub(crate) fn transport_at(s: &Session, pos: Samples, playing: bool, recording: bool) -> Transport {
-    let sr = s.sample_rate;
-    let ticks = Some(s.tempo.samples_to_ticks_f(pos, sr)).filter(|t| t.is_finite()).unwrap_or(0.0);
+/// The transport every plugin is handed for a block starting at `pos`, read from the session's
+/// own tempo map: tempo, meter, bar and position in quarters at `pos`, and the loop playback goes
+/// round (`looped`) in the same timebases. Hosts of third-party plugins translate this one struct
+/// into their format's (`clap_event_transport`, VST3 `ProcessContext`, the Audio Unit host
+/// callbacks).
+pub fn transport_at(s: &Session, pos: Samples, playing: bool, recording: bool, looped: Option<Range>) -> Transport {
+    let ticks = ticks_at(s, pos);
     let tick = ticks.floor() as i64;
     let meter = s.tempo.meter_at_tick(tick);
     let bar = s.tempo.bar_beat_at_tick(tick).bar;
     let q = TICKS_PER_QUARTER as f64;
+    let cycle = looped.map(|l| Cycle {
+        start_samples: l.start,
+        end_samples: l.end,
+        start_seconds: seconds_at(s, l.start),
+        end_seconds: seconds_at(s, l.end),
+        start_quarters: ticks_at(s, l.start) / q,
+        end_quarters: ticks_at(s, l.end) / q,
+    });
     Transport {
         playing,
         recording,
@@ -16,11 +28,21 @@ pub(crate) fn transport_at(s: &Session, pos: Samples, playing: bool, recording: 
         numerator: meter.numerator,
         denominator: meter.denominator,
         samples: pos,
-        seconds: pos as f64 / sr.as_f64().max(1.0),
+        seconds: seconds_at(s, pos),
         quarters: ticks / q,
         bar_start: s.tempo.bar_start_tick(bar) as f64 / q,
         bar: bar - 1,
+        cycle,
     }
+}
+
+/// The tempo map's tick (fractional) at a timeline sample; 0 when the map cannot say.
+fn ticks_at(s: &Session, pos: Samples) -> f64 {
+    Some(s.tempo.samples_to_ticks_f(pos, s.sample_rate)).filter(|t| t.is_finite()).unwrap_or(0.0)
+}
+
+fn seconds_at(s: &Session, pos: Samples) -> f64 {
+    pos as f64 / s.sample_rate.as_f64().max(1.0)
 }
 
 /// One term of a fader's level in dB: a fixed value, or an automation lane (with its default).

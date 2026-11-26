@@ -1,4 +1,4 @@
-use super::automation::{Level, apply_gain, transport_at, volume_level};
+use super::automation::{Level, apply_gain, volume_level};
 use super::clips::{ClipFx, clip_fx_params, render_clip};
 use super::instances::{INSTRUMENT_SLOT, PluginFailures, PreparedInstance, create_instance_for, is_third_party};
 use super::live_midi::{LiveMidi, LiveNotes, MidiPorts, midi_thru};
@@ -220,12 +220,14 @@ pub(crate) struct LiveInput<'a> {
     pub(crate) recording: bool,
 }
 
-/// The block being rendered: where it starts, its length, and whether any track is soloed.
+/// The block being rendered: where it starts, its length, whether any track is soloed, and the
+/// transport every plugin of the block is handed.
 #[derive(Clone, Copy)]
 pub(crate) struct Block {
     pub(crate) pos: Samples,
     pub(crate) frames: usize,
     pub(crate) any_solo: bool,
+    pub(crate) transport: Transport,
 }
 
 fn zero_buf(buf: &mut [Vec<f32>], frames: usize) {
@@ -458,9 +460,8 @@ fn gate_mute_automation(t: &Track, strip: &mut Strip, blk: Block) {
 }
 
 pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, live: &LiveInput<'_>, blk: Block) {
-    let Block { pos, frames, any_solo } = blk;
+    let Block { frames, any_solo, transport, .. } = blk;
     zero_buf(&mut strip.buf, frames);
-    let transport = transport_at(s, pos, !live.monitor_only, live.recording);
     match t.kind {
         TrackKind::Audio if !live.input.is_empty() && (t.mixer.input_monitor || (t.mixer.record_arm && (live.monitor_only || live.recording))) => {
             monitor_input(t, strip, live, frames);

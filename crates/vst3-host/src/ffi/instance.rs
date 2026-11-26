@@ -42,7 +42,7 @@ fn dir_name(dir: sv::BusDirections) -> &'static str {
 
 pub(super) fn apply_transport(c: &mut sv::ProcessContext, t: &Transport) {
     use sv::ProcessContext_::StatesAndFlags_::{
-        kBarPositionValid, kContTimeValid, kPlaying, kProjectTimeMusicValid, kRecording, kTempoValid, kTimeSigValid,
+        kBarPositionValid, kContTimeValid, kCycleActive, kCycleValid, kPlaying, kProjectTimeMusicValid, kRecording, kTempoValid, kTimeSigValid,
     };
     let mut state = kTempoValid | kTimeSigValid | kProjectTimeMusicValid | kBarPositionValid | kContTimeValid;
     if t.playing {
@@ -50,6 +50,12 @@ pub(super) fn apply_transport(c: &mut sv::ProcessContext, t: &Transport) {
     }
     if t.recording {
         state |= kRecording;
+    }
+    // The loop's ends are only said while playback loops, so a plugin never reads a stale one.
+    if let Some(cycle) = t.cycle {
+        state |= kCycleValid | kCycleActive;
+        c.cycleStartMusic = cycle.start_quarters;
+        c.cycleEndMusic = cycle.end_quarters;
     }
     // The flag constants are the C default enum type: i32 on Windows, u32 elsewhere.
     #[allow(clippy::unnecessary_cast)]

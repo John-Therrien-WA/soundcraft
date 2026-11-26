@@ -191,29 +191,48 @@ mod tests {
         assert!(create::<sv::IMessage>(&host, sv::IComponentHandler::IID).is_none());
     }
 
+    /// `ProcessContext` as the VST3 SDK's `ivstprocesscontext.h` defines it (positions in quarter
+    /// notes, `barPositionMusic` the last bar's start, the cycle in quarters, valid under
+    /// `kCycleValid` and on under `kCycleActive`), for the place the mixer's test works out by hand:
+    /// 48 000 samples past a change from 4/4 at 120 BPM to 3/4 at 90 BPM at quarter 8, so quarter
+    /// 9.5 in the bar starting at quarter 8, looping from quarter 4 to quarter 11; then stopped.
     #[test]
     fn the_transport_fills_the_process_context() {
         use sv::ProcessContext_::StatesAndFlags_::*;
         // SAFETY: `ProcessContext` is plain data (numbers and small structs); all-zero is valid.
         let mut c: sv::ProcessContext = unsafe { std::mem::zeroed() };
+        let cycle = soundcraft_dsp::Cycle {
+            start_samples: 96_000,
+            end_samples: 288_000,
+            start_seconds: 2.0,
+            end_seconds: 6.0,
+            start_quarters: 4.0,
+            end_quarters: 11.0,
+        };
         let t = Transport {
             playing: true,
             tempo: 90.0,
             numerator: 3,
             denominator: 4,
-            samples: 96_000,
-            quarters: 3.5,
-            bar_start: 3.0,
+            samples: 240_000,
+            seconds: 5.0,
+            quarters: 9.5,
+            bar_start: 8.0,
+            bar: 2,
+            cycle: Some(cycle),
             ..Transport::default()
         };
         apply_transport(&mut c, &t);
-        let playing = kPlaying as u32;
+        let (playing, cycling) = (kPlaying as u32, (kCycleActive | kCycleValid) as u32);
         assert_eq!(c.state & playing, playing);
         assert_eq!(c.state & kRecording as u32, 0);
         assert_eq!((c.tempo, c.timeSigNumerator, c.timeSigDenominator), (90.0, 3, 4));
-        assert_eq!((c.projectTimeSamples, c.projectTimeMusic, c.barPositionMusic), (96_000, 3.5, 3.0));
-        apply_transport(&mut c, &Transport { playing: false, ..t });
-        assert_eq!(c.state & playing, 0);
+        assert_eq!((c.projectTimeSamples, c.projectTimeMusic, c.barPositionMusic), (240_000, 9.5, 8.0));
+        assert_eq!(c.state & cycling, cycling);
+        assert_eq!((c.cycleStartMusic, c.cycleEndMusic), (4.0, 11.0));
+        apply_transport(&mut c, &Transport { playing: false, cycle: None, ..t });
+        assert_eq!(c.state & (playing | kCycleActive as u32), 0);
+        assert_eq!((c.projectTimeSamples, c.projectTimeMusic, c.barPositionMusic, c.tempo), (240_000, 9.5, 8.0, 90.0));
     }
 
     #[test]

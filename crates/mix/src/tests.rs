@@ -478,26 +478,44 @@ impl Plugin for Clock {
     }
 }
 
+/// The transport a plugin is handed, against positions worked out by hand from the session's
+/// tempo map: two bars of 4/4 at 120 BPM (a quarter is 24 000 samples at 48 kHz, so bar 3 starts
+/// at quarter 8, 4 s, sample 192 000), then 3/4 at 90 BPM (a quarter is 32 000 samples, a bar 3
+/// quarters). Sample 240 000 is 48 000 samples past the change: quarter 9.5, 5 s, in bar 3 (index 2)
+/// that starts at quarter 8. A loop from bar 2 to bar 4 runs from quarter 4 (96 000, 2 s) to
+/// quarter 11 (288 000, 6 s), across the change. Stopped, the plugin hears the same place, not
+/// playing and no loop.
 #[test]
-fn plugins_get_the_session_transport() {
-    let (mut s, t) = session_with_dc(0.5, 48_000 * 4);
-    s.tempo.set_tempo(0, 90.0).unwrap();
-    s.tempo.set_meter(0, 3, 4).unwrap();
+fn plugins_hear_the_tempo_map_position_and_loop_across_a_tempo_change() {
+    let (mut s, t) = session_with_dc(0.5, 48_000 * 8);
+    s.tempo.set_tempo(0, 120.0).unwrap();
+    s.tempo.set_meter(0, 4, 4).unwrap();
+    s.tempo.set_tempo(8 * 960, 90.0).unwrap();
+    s.tempo.set_meter(8 * 960, 3, 4).unwrap();
     s.track_mut(t).unwrap().mixer.inserts[0] = Some(Insert::new("clap:test.clock"));
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let clock = Clock { inner: soundcraft_dsp::create("gain").unwrap(), seen: Arc::clone(&seen) };
     let mut eng = MixEngine::new(48_000.0, 512);
     eng.set_external_instances(true);
     eng.adopt(vec![PreparedInstance { track: t, slot: 0, id: "clap:test.clock".into(), ch: 1, plugin: Box::new(clock) }]);
-    render_block(&mut eng, &s, 96_000);
+    eng.looped = Some(Range { start: 96_000, end: 288_000 });
+    render_block(&mut eng, &s, 240_000);
     eng.monitor_only = true;
-    render_block(&mut eng, &s, 96_000);
+    eng.looped = None;
+    render_block(&mut eng, &s, 240_000);
     let seen = seen.lock().unwrap();
-    let t0 = seen[0];
-    assert!(t0.playing && !t0.recording);
-    assert_eq!((t0.tempo, t0.numerator, t0.denominator, t0.samples, t0.bar), (90.0, 3, 4, 96_000, 1));
-    assert!((t0.seconds - 2.0).abs() < 1e-9 && (t0.quarters - 3.0).abs() < 1e-9 && (t0.bar_start - 3.0).abs() < 1e-9);
-    assert!(!seen[1].playing);
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let (playing, stopped) = (seen[0], seen[1]);
+    for t in [playing, stopped] {
+        assert_eq!((t.tempo, t.numerator, t.denominator, t.samples, t.bar), (90.0, 3, 4, 240_000, 2), "{t:?}");
+        assert!(near(t.seconds, 5.0) && near(t.quarters, 9.5) && near(t.bar_start, 8.0), "{t:?}");
+    }
+    assert!(playing.playing && !playing.recording);
+    let c = playing.cycle.expect("the loop reaches the plugin");
+    assert_eq!((c.start_samples, c.end_samples), (96_000, 288_000));
+    assert!(near(c.start_quarters, 4.0) && near(c.end_quarters, 11.0), "{c:?}");
+    assert!(near(c.start_seconds, 2.0) && near(c.end_seconds, 6.0), "{c:?}");
+    assert!(!stopped.playing && stopped.cycle.is_none(), "{stopped:?}");
 }
 
 struct TempoEar {

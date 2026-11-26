@@ -73,7 +73,8 @@ mod routing;
 mod strip;
 mod threads;
 
-use automation::{copy_with_gain, pan_at, pan_segment, send_level, transport_at, volume_level};
+pub use automation::transport_at;
+use automation::{copy_with_gain, pan_at, pan_segment, send_level, volume_level};
 pub use instances::{INSTRUMENT_SLOT, InstanceSpec, NewInstance, PluginFailures, PreparedInstance, create_instance, instance_specs, is_third_party};
 pub use live_midi::{LiveMidi, MAX_MIDI_PORTS, MAX_OWNERS, MidiPorts, midi_port_bit, midi_thru};
 pub use meter::StripMeter;
@@ -151,6 +152,9 @@ pub struct MixEngine {
     pub monitor_only: bool,
     /// Recording: record-armed tracks hear their input (auto input).
     pub recording: bool,
+    /// The loop playback goes round, set by the audio host while it loops: plugins are told it
+    /// with the transport. Offline renders leave it `None`.
+    pub looped: Option<Range>,
     /// Mix the metronome (Options > Click) into the output. Playback turns this on; offline renders
     /// (bounces, stems, exports) leave it off so the click is never printed into a file.
     pub metronome: bool,
@@ -194,6 +198,7 @@ impl MixEngine {
             midi_lost: 0,
             monitor_only: false,
             recording: false,
+            looped: None,
             metronome: false,
             external: false,
             offline: false,
@@ -406,7 +411,8 @@ impl MixEngine {
     pub fn render(&mut self, s: &Session, pos: Samples, frames: usize, out: &mut [Vec<f32>]) {
         let frames = frames.min(self.max_block);
         self.begin_block(s, pos, frames);
-        let blk = Block { pos, frames, any_solo: any_solo(s) };
+        let transport = transport_at(s, pos, !self.monitor_only, self.recording, self.looped);
+        let blk = Block { pos, frames, any_solo: any_solo(s), transport };
         let order = std::mem::take(&mut self.order);
         // Phase 1: independent strips (audio, instrument, MIDI) in parallel.
         let mut work = std::mem::take(&mut self.work);
@@ -573,9 +579,8 @@ impl MixEngine {
 
     /// Master faders process the main mix.
     fn render_masters(&mut self, s: &Session, blk: Block) {
-        let Block { pos, frames, .. } = blk;
+        let Block { pos, frames, transport, .. } = blk;
         // Master faders process the main mix.
-        let transport = transport_at(s, pos, !self.monitor_only, self.recording);
         for t in s.tracks.iter().filter(|t| t.kind == TrackKind::Master && !t.inactive) {
             if let Some(strip) = self.strips.get_mut(&t.id) {
                 for (dst, src) in strip.buf.iter_mut().zip(self.main.iter()) {

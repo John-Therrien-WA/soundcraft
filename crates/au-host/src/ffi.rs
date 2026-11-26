@@ -171,6 +171,10 @@ struct HostTime {
     numerator: AtomicU32,
     denominator: AtomicU32,
     sample_rate: AtomicU64,
+    /// Playback loops, from `cycle_start` to `cycle_end` (beats, that is quarter notes).
+    cycling: AtomicBool,
+    cycle_start: AtomicU64,
+    cycle_end: AtomicU64,
 }
 
 impl HostTime {
@@ -186,6 +190,9 @@ impl HostTime {
             numerator: AtomicU32::new(4),
             denominator: AtomicU32::new(4),
             sample_rate: AtomicU64::new(48_000f64.to_bits()),
+            cycling: AtomicBool::new(false),
+            cycle_start: AtomicU64::new(0),
+            cycle_end: AtomicU64::new(0),
         }
     }
 
@@ -200,6 +207,10 @@ impl HostTime {
         self.bar_start.store(t.bar_start.to_bits(), Ordering::Relaxed);
         self.numerator.store(t.numerator, Ordering::Relaxed);
         self.denominator.store(t.denominator, Ordering::Relaxed);
+        let cycle = t.cycle.unwrap_or_default();
+        self.cycle_start.store(cycle.start_quarters.to_bits(), Ordering::Relaxed);
+        self.cycle_end.store(cycle.end_quarters.to_bits(), Ordering::Relaxed);
+        self.cycling.store(t.cycle.is_some(), Ordering::Relaxed);
     }
 }
 
@@ -271,9 +282,9 @@ unsafe extern "C" fn transport_state2(
         put(recording, u8::from(t.recording.load(Ordering::Relaxed)));
         put(changed, u8::from(t.changed.swap(false, Ordering::Relaxed)));
         put(sample, t.samples.load(Ordering::Relaxed) as f64);
-        put(cycling, 0);
-        put(cycle_start, 0.0);
-        put(cycle_end, 0.0);
+        put(cycling, u8::from(t.cycling.load(Ordering::Relaxed)));
+        put(cycle_start, load_f64(&t.cycle_start));
+        put(cycle_end, load_f64(&t.cycle_end));
     }
     0
 }
@@ -962,27 +973,65 @@ impl Drop for Instance {
 mod tests {
     use super::*;
 
+    /// What a unit reads through the host callbacks of `AudioUnitUtilities.h` (`HostCallback_
+    /// GetBeatAndTempo`, `GetMusicalTimeLocation`, `GetTransportState2`: beats are quarter notes,
+    /// the downbeat is the bar's start, the cycle's ends are beats and count only while cycling),
+    /// for the place the mixer's test works out by hand: 48 000 samples past a change from 4/4 at
+    /// 120 BPM to 3/4 at 90 BPM at quarter 8, so beat 9.5 in the bar from beat 8, half a beat
+    /// (16 000 samples at 48 kHz and 90 BPM) before beat 10, looping from beat 4 to beat 11; then
+    /// the same place stopped, which is a change reported once.
     #[test]
     fn host_callbacks_report_the_transport() {
         let time = HostTime::new();
-        time.set(&Transport { playing: true, tempo: 120.0, numerator: 3, denominator: 4, samples: 48_000, quarters: 2.25, ..Transport::default() });
+        let cycle = soundcraft_dsp::Cycle {
+            start_samples: 96_000,
+            end_samples: 288_000,
+            start_seconds: 2.0,
+            end_seconds: 6.0,
+            start_quarters: 4.0,
+            end_quarters: 11.0,
+        };
+        let t = Transport {
+            playing: true,
+            tempo: 90.0,
+            numerator: 3,
+            denominator: 4,
+            samples: 240_000,
+            seconds: 5.0,
+            quarters: 9.5,
+            bar_start: 8.0,
+            bar: 2,
+            cycle: Some(cycle),
+            ..Transport::default()
+        };
+        time.set(&t);
         let user = ptr::from_ref(&time).cast_mut().cast::<c_void>();
         let (mut beat, mut tempo) = (0.0, 0.0);
         // SAFETY: `user` points at a live `HostTime`; the out-pointers are locals.
         assert_eq!(unsafe { beat_and_tempo(user, &mut beat, &mut tempo) }, 0);
-        assert_eq!((beat, tempo), (2.25, 120.0));
+        assert_eq!((beat, tempo), (9.5, 90.0));
         let (mut next, mut num, mut den, mut down) = (0u32, 0f32, 0u32, -1.0);
         // SAFETY: as above.
         assert_eq!(unsafe { musical_time(user, &mut next, &mut num, &mut den, &mut down) }, 0);
-        assert_eq!((next, num, den, down), (18_000, 3.0, 4, 0.0));
+        assert_eq!((next, num, den, down), (16_000, 3.0, 4, 8.0));
         let (mut playing, mut recording, mut changed, mut sample) = (0u8, 1u8, 0u8, 0.0);
+        let (mut cycling, mut start, mut end) = (0u8, 0.0, 0.0);
+        // SAFETY: as above.
+        let st = unsafe { transport_state2(user, &mut playing, &mut recording, &mut changed, &mut sample, &mut cycling, &mut start, &mut end) };
+        assert_eq!((st, playing, recording, changed, sample), (0, 1, 0, 1, 240_000.0));
+        assert_eq!((cycling, start, end), (1, 4.0, 11.0));
+        // SAFETY: as above.
+        unsafe { transport_state(user, &mut playing, &mut changed, &mut sample, &mut cycling, &mut start, &mut end) };
+        assert_eq!(changed, 0, "a change is reported once");
+
+        time.set(&Transport { playing: false, cycle: None, ..t });
         let (no_flag, no_beat) = (ptr::null_mut::<u8>(), ptr::null_mut::<f64>());
         // SAFETY: as above; the unit may pass null for what it doesn't want.
-        let st = unsafe { transport_state2(user, &mut playing, &mut recording, &mut changed, &mut sample, no_flag, no_beat, no_beat) };
-        assert_eq!((st, playing, recording, changed, sample), (0, 1, 0, 1, 48_000.0));
+        unsafe { transport_state2(user, &mut playing, no_flag, &mut changed, &mut sample, &mut cycling, no_beat, no_beat) };
+        assert_eq!((playing, changed, sample, cycling), (0, 1, 240_000.0, 0));
         // SAFETY: as above.
-        unsafe { transport_state(user, &mut playing, &mut changed, no_beat, no_flag, no_beat, no_beat) };
-        assert_eq!(changed, 0, "a change is reported once");
+        unsafe { beat_and_tempo(user, &mut beat, &mut tempo) };
+        assert_eq!((beat, tempo), (9.5, 90.0));
         // SAFETY: a null user pointer is refused before anything is read.
         assert_eq!(unsafe { beat_and_tempo(ptr::null_mut(), &mut beat, &mut tempo) }, -50);
     }

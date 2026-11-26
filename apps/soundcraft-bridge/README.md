@@ -1,10 +1,10 @@
 # soundcraft-bridge
 
-The headless SoundCraft backend of Wild Animal's DAW: a child of the Intuition app's engine (Trickfilm), which passes its commands through as Intuition commands. It runs upstream's engine without a window, plays through a real-time `playback::Player` on an output device, and answers the app kit's line protocol (`universal-tools/desktop-apps/kit`, wire version 1) over stdio, and over TCP with `--control`. Its command table is shaped like every app's: `noun.verb` names, JSON arguments and results, errors as a code and a message, and `commands.list` describing them all.
+The headless SoundCraft backend of Wild Animal's DAW: a child of the Intuition app's engine (in Trickfilm, Wild Animal's studio repository), which passes its commands through as Intuition commands. It runs upstream's engine without a window, plays through a real-time `playback::Player` on an output device, and answers a line protocol shaped after the app kit's wire (version 1; the differences are under [Wire](#wire)) over stdio, and over TCP with `--control`. Its command table is shaped like every app's: `noun.verb` names, JSON arguments and results, errors as a code and a message, and `commands.list` describing them all.
 
 ## Spawning it
 
-The binary is `target/release/soundcraft-bridge` in this checkout (the engine finds it at `../soundcraft/target/release/soundcraft-bridge`, or at `SOUNDCRAFT_BRIDGE`). Build it with `~/.cargo/bin/cargo build --release -p soundcraft-bridge`.
+The binary is `target/release/soundcraft-bridge` in this checkout (the engine looks for it beside its own checkout, at `../soundcraft/target/release/soundcraft-bridge`, or at `SOUNDCRAFT_BRIDGE`). Build it with `cargo build --release -p soundcraft-bridge`.
 
 ```js
 const bridge = spawn(binPath, ["--device", "MacBook Pro Speakers", "--buffer", "256"], { stdio: ["pipe", "pipe", "pipe"] });
@@ -55,6 +55,18 @@ const bridge = spawn(binPath, ["--device", "MacBook Pro Speakers", "--buffer", "
 - A call is `{id, name, args}`. `id` is any JSON value and comes back unchanged; `args` is a JSON object and may be left out.
 - A reply is `{id, value}` or `{id, error: {code, message}}`. The codes: `wire` (the line is not a call: not JSON, not UTF-8, too long, no `name`, `args` not an object; answered with `"id": null` when no id could be read), `busy` (too many control connections), `unknown_command`, `bad_args`, `disabled` (the session's state does not allow it: no tracks, no selection), `not_found`, `io`, `unsupported` (recording, anything needing a window), `output_down` (a play command while the output is down), `internal` (a panic inside an engine command, caught).
 - A call line is at most about 86 MiB (room for the largest plugin state `mix.insert_state` carries). A line over that, or one that is not UTF-8, is skipped up to its newline and answered with a `wire` error; the stream and the connection go on with the next line, on stdio and on TCP alike.
+
+### Where it differs from the kit's wire 1
+
+The `ready` line says wire 1, but a kit client cannot talk to the bridge yet: it waits for a reply's `ok` field and drops the connection on the first reply. Each difference, to be closed before the Intuition engine spawns the bridge:
+
+- A reply carries no `ok`; the kit's is `{id, ok: true, value}` or `{id, ok: false, error: {code, message}}`.
+- `commands.list` gives no `door`, and each command's `args` is text (`"{}"` or the engine's parameter description); the kit's is an object.
+- `id` may be any JSON value, and a call without one still runs and is answered with `"id": null`; the kit takes a string `id` only and answers anything else with a `wire` error.
+- A call line may be about 86 MiB; the kit's limit is 1 MiB (`max_call_bytes`), larger input travelling as a file.
+- A reply is UTF-8 with its non-ASCII characters as they are (a track name, a plugin's text); the kit's wire is ASCII only, every other character escaped as `\uXXXX`.
+- Calls run one at a time (see Spawning it); in the kit each call runs on its own, so a slow call never delays a fast one.
+- `busy` refuses a control connection over the cap, and is sent before any `ready` line, which a kit client never reads; in the kit `busy` means a job is running.
 
 ## Commands
 

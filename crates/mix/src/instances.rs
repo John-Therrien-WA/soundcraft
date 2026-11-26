@@ -25,7 +25,9 @@ pub struct InstanceSpec {
     pub ch: usize,
     /// Decoded [`Insert::state`](soundcraft_model::Insert::state).
     pub state: Option<Vec<u8>>,
-    /// The insert's stored parameter values, set before the instance is prepared.
+    /// The insert's stored parameter values, set before the instance is prepared. An Audio Unit
+    /// takes them before it is initialized; a CLAP or VST3 plugin still receives them as
+    /// parameter changes inside its first block (see [`create_instance`]).
     pub params: BTreeMap<String, f32>,
 }
 
@@ -76,9 +78,13 @@ pub struct NewInstance {
 }
 
 /// Creates a plugin (built-in or hosted), restores `state` (if any), sets the stored `params`
-/// and prepares it, so it renders at the session's values from its first sample instead of
-/// gliding in from its defaults. Expensive for third-party plugins: in realtime use, call it on
-/// the control thread.
+/// and prepares it. A built-in plugin that snaps its smoothers in `prepare` (as `gain` does)
+/// renders at the session's values from its first sample instead of gliding in from its
+/// defaults; an Audio Unit
+/// is handed the values before it is initialized. A CLAP plugin queues them as parameter events
+/// for its first block and a VST3 plugin's `prepare` re-sends them as changes in its first block,
+/// so those take their values inside the first block, gliding or not as the plugin does.
+/// Expensive for third-party plugins: in realtime use, call it on the control thread.
 pub fn create_instance(
     id: &str,
     state: Option<&[u8]>,

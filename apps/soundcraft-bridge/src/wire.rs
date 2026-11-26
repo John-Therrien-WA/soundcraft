@@ -1,5 +1,6 @@
-//! The wire: the app kit's line protocol (`universal-tools/desktop-apps/kit`, wire version 1), so
-//! the bridge is one more engine behind the same door. One JSON object per line both ways:
+//! The wire: a line protocol shaped after the app kit's wire version 1, so the bridge can be one
+//! more engine behind the same door; where it still differs from the kit's, the crate README's
+//! Wire section lists. One JSON object per line both ways:
 //!
 //! - first, on every connection, `{"event": "ready", "data": {"wire": 1, "door":
 //!   "soundcraft-bridge", "pid", "via", "commands": [names]}}`;

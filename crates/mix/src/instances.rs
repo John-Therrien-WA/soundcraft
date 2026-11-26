@@ -1,5 +1,6 @@
 use super::strip::strip_channels;
 use super::{Plugin, Session, TrackId, main_channels};
+use std::collections::BTreeMap;
 
 /// Slot index used for a track's instrument plugin in [`InstanceSpec`] and [`PreparedInstance`]
 /// (insert slots use their index).
@@ -24,6 +25,8 @@ pub struct InstanceSpec {
     pub ch: usize,
     /// Decoded [`Insert::state`](soundcraft_model::Insert::state).
     pub state: Option<Vec<u8>>,
+    /// The insert's stored parameter values, set before the instance is prepared.
+    pub params: BTreeMap<String, f32>,
 }
 
 /// A plugin instance created and prepared off the audio thread, handed to [`MixEngine::adopt`].
@@ -46,13 +49,20 @@ pub fn instance_specs(s: &Session) -> Vec<InstanceSpec> {
             if let Some(ins) = ins
                 && is_third_party(&ins.plugin)
             {
-                out.push(InstanceSpec { track: t.id, slot: i, id: ins.plugin.clone(), ch, state: ins.state_bytes() });
+                out.push(InstanceSpec { track: t.id, slot: i, id: ins.plugin.clone(), ch, state: ins.state_bytes(), params: ins.params.clone() });
             }
         }
         if let Some(ins) = &t.instrument
             && is_third_party(&ins.plugin)
         {
-            out.push(InstanceSpec { track: t.id, slot: INSTRUMENT_SLOT, id: ins.plugin.clone(), ch: ch.max(2), state: ins.state_bytes() });
+            out.push(InstanceSpec {
+                track: t.id,
+                slot: INSTRUMENT_SLOT,
+                id: ins.plugin.clone(),
+                ch: ch.max(2),
+                state: ins.state_bytes(),
+                params: ins.params.clone(),
+            });
         }
     }
     out
@@ -65,10 +75,19 @@ pub struct NewInstance {
     pub refused_state: bool,
 }
 
-/// Creates a plugin (built-in or hosted), restores `state` (if any) and prepares it. Expensive
-/// for third-party plugins: in realtime use, call it on the control thread.
-pub fn create_instance(id: &str, state: Option<&[u8]>, sample_rate: f32, max_block: usize, ch: usize) -> Option<NewInstance> {
-    create_instance_for(id, state, sample_rate, max_block, ch, false)
+/// Creates a plugin (built-in or hosted), restores `state` (if any), sets the stored `params`
+/// and prepares it, so it renders at the session's values from its first sample instead of
+/// gliding in from its defaults. Expensive for third-party plugins: in realtime use, call it on
+/// the control thread.
+pub fn create_instance(
+    id: &str,
+    state: Option<&[u8]>,
+    params: &BTreeMap<String, f32>,
+    sample_rate: f32,
+    max_block: usize,
+    ch: usize,
+) -> Option<NewInstance> {
+    create_instance_for(id, state, params, sample_rate, max_block, ch, false)
 }
 
 /// [`create_instance`] for an engine that renders offline (`offline`) or in realtime: the plugin
@@ -76,6 +95,7 @@ pub fn create_instance(id: &str, state: Option<&[u8]>, sample_rate: f32, max_blo
 pub(crate) fn create_instance_for(
     id: &str,
     state: Option<&[u8]>,
+    params: &BTreeMap<String, f32>,
     sample_rate: f32,
     max_block: usize,
     ch: usize,
@@ -88,6 +108,9 @@ pub(crate) fn create_instance_for(
     let refused_state = state.is_some_and(|st| !plugin.load_state(st));
     if refused_state {
         log::warn!("{id}: the plugin did not accept its stored state");
+    }
+    for (k, v) in params {
+        plugin.set_param(k, *v);
     }
     plugin.prepare(sample_rate, max_block, ch);
     Some(NewInstance { plugin, refused_state })

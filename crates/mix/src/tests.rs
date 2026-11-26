@@ -416,6 +416,24 @@ fn inserts_process_and_survive_unknown_plugins() {
     let _ = render_range(&s, Range::new(0, 4800), 512);
 }
 
+/// A bounce plays an insert at the session's value from its first sample: an insert set to -6 dB
+/// (the reference: 20 log10 of the amplitude ratio) scales the first sample of a render as it
+/// scales the last, with no glide in from the plugin's default.
+#[test]
+fn an_insert_renders_at_its_stored_value_from_the_first_sample() {
+    let (mut s, t) = session_with_dc(0.5, 4800);
+    let dry = render_range(&s, Range::new(0, 4800), 512);
+    let mut ins = Insert::new("gain");
+    ins.params.insert("gain".into(), -6.0);
+    s.track_mut(t).unwrap().mixer.inserts[0] = Some(ins);
+    let wet = render_range(&s, Range::new(0, 4800), 512);
+    let want = db_to_gain(-6.0);
+    for i in [0, 1, 64, 4799] {
+        let ratio = wet[0][i] / dry[0][i];
+        assert!((ratio - want).abs() < 1e-5, "sample {i}: {ratio} against {want}");
+    }
+}
+
 /// A built-in gain behind a third-party id, with a log of parameter sets.
 struct Stateful {
     inner: Box<dyn Plugin>,
@@ -684,7 +702,10 @@ fn external_instances_are_adopted_and_retired() {
     ins.params.insert("gain".into(), -6.0);
     s.track_mut(t).unwrap().mixer.inserts[0] = Some(ins);
     let specs = instance_specs(&s);
-    assert_eq!(specs, vec![InstanceSpec { track: t, slot: 0, id: "clap:test.fake".into(), ch: 1, state: None }]);
+    assert_eq!(
+        specs,
+        vec![InstanceSpec { track: t, slot: 0, id: "clap:test.fake".into(), ch: 1, state: None, params: [("gain".to_string(), -6.0)].into() }]
+    );
     let mut eng = MixEngine::new(48_000.0, 512);
     eng.set_external_instances(true);
     // Nothing to adopt yet: the slot passes audio through (and sync never tried to load a

@@ -171,6 +171,9 @@ struct HostTime {
     numerator: AtomicU32,
     denominator: AtomicU32,
     sample_rate: AtomicU64,
+    /// Where the next block starts if the transport runs on: the last block's start plus the
+    /// frames rendered since.
+    next: AtomicI64,
     /// Playback loops, from `cycle_start` to `cycle_end` (beats, that is quarter notes).
     cycling: AtomicBool,
     cycle_start: AtomicU64,
@@ -190,6 +193,7 @@ impl HostTime {
             numerator: AtomicU32::new(4),
             denominator: AtomicU32::new(4),
             sample_rate: AtomicU64::new(48_000f64.to_bits()),
+            next: AtomicI64::new(0),
             cycling: AtomicBool::new(false),
             cycle_start: AtomicU64::new(0),
             cycle_end: AtomicU64::new(0),
@@ -197,7 +201,10 @@ impl HostTime {
     }
 
     fn set(&self, t: &Transport) {
-        if self.playing.swap(t.playing, Ordering::Relaxed) != t.playing {
+        let was_playing = self.playing.swap(t.playing, Ordering::Relaxed);
+        let expected = self.next.swap(t.samples, Ordering::Relaxed);
+        // A change of state, or a jump while playing on (the loop going round, a locate).
+        if was_playing != t.playing || (t.playing && t.samples != expected) {
             self.changed.store(true, Ordering::Relaxed);
         }
         self.recording.store(t.recording, Ordering::Relaxed);
@@ -211,6 +218,13 @@ impl HostTime {
         self.cycle_start.store(cycle.start_quarters.to_bits(), Ordering::Relaxed);
         self.cycle_end.store(cycle.end_quarters.to_bits(), Ordering::Relaxed);
         self.cycling.store(t.cycle.is_some(), Ordering::Relaxed);
+    }
+}
+
+impl HostTime {
+    /// `frames` were rendered from the block's start.
+    fn rendered(&self, frames: usize) {
+        self.next.fetch_add(i64::try_from(frames).unwrap_or(i64::MAX), Ordering::Relaxed);
     }
 }
 
@@ -726,6 +740,7 @@ impl Instance {
         // each pointing at `frames` floats we own; the input callback's state is alive.
         let st = unsafe { AudioUnitRender(self.unit, &mut flags, &ts, 0, frames as u32, &mut self.abl) };
         self.sample_time += frames as f64;
+        self.time().rendered(frames);
         if st == 0 { Ok(()) } else { Err(st) }
     }
 
@@ -978,8 +993,10 @@ mod tests {
     /// the downbeat is the bar's start, the cycle's ends are beats and count only while cycling),
     /// for the place the mixer's test works out by hand: 48 000 samples past a change from 4/4 at
     /// 120 BPM to 3/4 at 90 BPM at quarter 8, so beat 9.5 in the bar from beat 8, half a beat
-    /// (16 000 samples at 48 kHz and 90 BPM) before beat 10, looping from beat 4 to beat 11; then
-    /// the same place stopped, which is a change reported once.
+    /// (16 000 samples at 48 kHz and 90 BPM) before beat 10, looping from beat 4 to beat 11; a
+    /// block that follows on is no change and going round the loop is one (the header: a change
+    /// of state or a discontinuity, such as a cycle or a locate); then the same place stopped,
+    /// which is a change reported once.
     #[test]
     fn host_callbacks_report_the_transport() {
         let time = HostTime::new();
@@ -1023,6 +1040,18 @@ mod tests {
         // SAFETY: as above.
         unsafe { transport_state(user, &mut playing, &mut changed, &mut sample, &mut cycling, &mut start, &mut end) };
         assert_eq!(changed, 0, "a change is reported once");
+
+        // Playing on from where the last block ended is no change; going round the loop is.
+        time.rendered(512);
+        time.set(&Transport { samples: 240_512, ..t });
+        // SAFETY: as above.
+        unsafe { transport_state(user, &mut playing, &mut changed, &mut sample, &mut cycling, &mut start, &mut end) };
+        assert_eq!(changed, 0, "a block that follows on");
+        time.rendered(512);
+        time.set(&Transport { samples: 96_000, ..t });
+        // SAFETY: as above.
+        unsafe { transport_state(user, &mut playing, &mut changed, &mut sample, &mut cycling, &mut start, &mut end) };
+        assert_eq!((changed, sample), (1, 96_000.0), "the loop went round");
 
         time.set(&Transport { playing: false, cycle: None, ..t });
         let (no_flag, no_beat) = (ptr::null_mut::<u8>(), ptr::null_mut::<f64>());

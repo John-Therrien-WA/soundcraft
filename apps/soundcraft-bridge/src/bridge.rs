@@ -2,10 +2,12 @@
 //! requests reach. Its command table is the engine's (every command by its own name) and a few of
 //! the bridge's own ([`OWN`]); `commands.list` describes them all.
 //!
-//! The transport glue follows the app's (`ui-egui/src/lib.rs`, `handle_transport`, `start_play`,
-//! `stop_play`): commands queue [`TransportRequest`]s on the engine, the bridge turns them into
-//! [`Player`] calls after each command, and while playing it reads the player's position back
-//! into `engine.transport`, so upstream's own `transport.status` command reports it too.
+//! The transport glue follows the app's (`crates/ui-egui/src/app/playback.rs`, `handle_transport`,
+//! `start_play`, `stop_play`): commands queue [`TransportRequest`]s on the engine, the bridge turns
+//! them into [`Player`] calls after each command, and while playing it reads the player's position
+//! back into `engine.transport`, so upstream's own `transport.status` command reports it too. The
+//! dispatch is the bridge's own: the app's control server needs egui, and `automation::Headless`
+//! drops transport requests.
 
 use crate::wire::{CallError, Code};
 use serde_json::{Value, json};

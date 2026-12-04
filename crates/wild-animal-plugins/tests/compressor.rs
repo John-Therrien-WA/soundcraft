@@ -77,7 +77,7 @@ fn static_curve_matches_the_gain_computer() {
             // amount set by attack/release, not by frequency. Pinned as measured (0.821,
             // 1.232, 1.478 dB at ratio 2, 4, 10), so a regression or a fix both show; the
             // textbook bound is `tone_follows_the_static_curve`, ignored until upstream fixes
-            // the detector (WILD-ANIMAL.md, findings against upstream).
+            // the detector (the crate README, findings against upstream).
             let band = match ratio {
                 2.0 => 0.80..0.86,
                 4.0 => 1.20..1.27,
@@ -101,7 +101,7 @@ fn static_curve_matches_the_gain_computer() {
 /// steady reduction is within 0.2 dB of the static curve. Missed by 0.8 to 1.5 dB, because
 /// upstream's gain computer runs on the instantaneous sample.
 #[test]
-#[ignore = "upstream finding, see WILD-ANIMAL.md"]
+#[ignore = "upstream finding, see the crate README"]
 fn tone_follows_the_static_curve() {
     for knee in [0.0f32, 6.0] {
         for ratio in [2.0f32, 4.0, 10.0] {

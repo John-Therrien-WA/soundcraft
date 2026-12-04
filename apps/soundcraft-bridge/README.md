@@ -27,7 +27,7 @@ const bridge = spawn(binPath, ["--device", "MacBook Pro Speakers", "--buffer", "
 | `--control PORT` | Also serve the protocol on `127.0.0.1:PORT`; `0` picks a free port, announced on stderr as `SOUNDCRAFT_CONTROL_PORT=<port>`. |
 | `--help`, `--version` | Print and exit 0. |
 
-`SOUNDCRAFT_BRIDGE_LOG` sets the log level: `error`, `warn`, `info` (default), `debug`, `trace` or `off`.
+`--device` and `--buffer` are checked against the device list before any output opens. `SOUNDCRAFT_BRIDGE_LOG` sets the log level: `error`, `warn`, `info` (default), `debug`, `trace` or `off`.
 
 ## Exit codes
 
@@ -109,7 +109,7 @@ Positions in args are samples (`96000`), seconds (`{"seconds": 2.5}`) or a time 
 ```
 
 - `position` is in **session samples** (at `sample_rate`, the session's rate), read from the player. It is the **render head**: it leads what is audible by the device latency plus the audio already rendered and waiting in the player's buffer, so a page that draws a playhead from it runs early by that much (tens of milliseconds on a Bluetooth output). While playing it advances in steps of the render quantum: about the device callback's size converted to session samples (`buffer * sample_rate / device_rate`, at most 512, and the silent clock's steps follow its 10 ms wake), not a fixed 512. Poll it at the page's frame rate and interpolate between steps by wall time if smoother motion is needed. The engine's own transport (`session.inspect`) holds the same `playing` and `position`.
-- `musical` is the place on the session's tempo map as every plugin is told it, worked out by the mixer's own `transport_at` for `position`: the tempo (quarter notes per minute) and meter there, the position in quarter notes, the bar (0 for the first) and its start in quarters, and the loop playback goes round (`null` unless it loops), in samples, seconds and quarters. Hosted AU, VST3 and CLAP plugins are handed the same struct, each in its format's terms.
+- `musical` is the place on the session's tempo map as every plugin is told it, worked out by the mixer's own `transport_at` for `position`: the tempo (quarter notes per minute) and meter there, the position in quarter notes, the bar (0 for the first) and its start in quarters, and the loop playback goes round (`null` unless it loops), in samples, seconds and quarters. Hosted AU, VST3 and CLAP plugins are handed the same struct, each in its format's terms, once per block at the block's start: a block that spans a tempo change gives its plugins the tempo of its start (CLAP's `tempo_inc` stays 0).
 - `device.sample_rate` is the rate the device runs at. When it differs from the session's, `device.resampling` is `true` and the player converts by **linear interpolation without a low-pass filter**, so content near the top of the band aliases audibly; set the session to the device's rate (or the device to the session's) for a faithful monitor. Offline bounces never resample this way. `device.buffer` is the buffer in frames when one was asked for and accepted, `null` when the device runs at its own default (cpal does not report that size). `device.silent` is true with `--no-audio`.
 - `trouble` is `null`, or a message saying why the output stopped; the transport is stopped when it is set, and play commands are refused while it stands. The strings:
   - `` `<device>` was disconnected ``: the device went away. Final: every play command fails with ``the audio output is down (...); restart the bridge``.
